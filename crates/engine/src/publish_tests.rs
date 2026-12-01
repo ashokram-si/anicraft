@@ -348,3 +348,33 @@ fn video_encoder_settings_are_kept_reset_and_reach_the_export() {
     assert!(!dir.join("walk.webm").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_video_setting_asked_for_is_checked_even_beside_an_older_problem() {
+    let mut s = Session::new(sample::demo());
+    run(&mut s, "publish.settings_set", json!({"format": "video", "enabled": true, "crf": 60}));
+    // Renamed to MP4, crf 60 no longer fits; the rename itself is kept.
+    run(&mut s, "publish.settings_set", json!({"format": "video", "output": "{name}.mp4"}));
+    // A setting the problem isn't about can still change; one it is about, or a new bad one, can't.
+    run(&mut s, "publish.settings_set", json!({"format": "video", "keyframe_interval": 48}));
+    for bad in [json!({"format": "video", "crf": 55}), json!({"format": "video", "max_bitrate": 10})] {
+        assert!(s.execute("publish.settings_set", &bad).is_err(), "{bad}");
+    }
+    let e = &s.doc.publish.video.encoding;
+    assert_eq!((e.crf, e.keyframe_interval, e.max_bitrate), (Some(60), Some(48), None));
+}
+
+#[test]
+fn the_kind_of_video_is_the_one_publish_names_from_the_document() {
+    // A document named walk.mp4 publishes `{name}` as walk.mp4: an H.264 profile fits.
+    let dir = temp("mp4-name");
+    let mut s = Session::new(sample::demo());
+    s.path = Some(dir.join("walk.mp4.anicraft"));
+    run(&mut s, "publish.settings_set", json!({"format": "video", "output": "{name}", "h264_profile": "high"}));
+    let steps = plan(&s.doc, s.path.as_deref(), Some(&[PublishFormat::Video])).unwrap();
+    assert!(steps[0].params["path"].as_str().unwrap().ends_with("walk.mp4"));
+    // Saved as walk.anicraft, the same output is a WebM, which has no profile.
+    s.path = Some(dir.join("walk.anicraft"));
+    assert!(s.execute("publish.settings_set", &json!({"format": "video", "h264_profile": "main"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -68,6 +68,11 @@
     Create keyframe, the loop mode, a size slider and a pin. The arrow keys move through the
     frames and Enter picks. `library.symbol_frames` lists a symbol's frames a page at a time,
     and `element.set_loop` takes `keyframe: true`.
+* **Encoder settings for video export** (#752, reported by henok-ts): `file.export_video` and
+  Publish Settings › Video set the quality (crf), a bitrate limit for the picture, the most frames
+  between keyframes, the H.264 profile and the colour detail (4:2:0, 4:2:2, 4:4:4). Each is
+  optional, and left out the video is made as before. Settings that can't make a video are
+  refused before ffmpeg starts.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

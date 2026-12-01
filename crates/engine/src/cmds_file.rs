@@ -45,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), crf? (quality, lower is better: 0 to 51 for MP4, default 18; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000), keyframe_interval? (the most frames between keyframes, 1 to 3600), h264_profile? (MP4 only: baseline | main | high | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?} → {written, frames, bytes, width, height, fps, audio, encoding (the settings used)}",
+            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), crf? (quality, lower is better: 0 to 51 for MP4, default 18; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, WebM on average), keyframe_interval? (the most frames between keyframes, 1 to 3600), h264_profile? (MP4 only: baseline | main | high | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?} → {written, frames, bytes, width, height, fps, audio, encoding (the settings used)}",
             mutates: false,
             run: export_video,
         },

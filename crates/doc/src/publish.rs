@@ -270,11 +270,14 @@ pub enum VideoContainer {
 }
 
 impl VideoContainer {
-    /// The kind of file Publish writes for the Video output template `output`: by its
-    /// extension, and WebM for a name without one, as Publish names it (`.webm` first).
-    /// `None` for an extension Publish refuses.
-    pub fn of_output(output: &str) -> Option<Self> {
-        match std::path::Path::new(output.trim()).extension() {
+    /// The kind of file Publish writes for the Video output template `output` in a document
+    /// named `name` (unknown while it is unsaved): by the extension of the name Publish makes,
+    /// `{name}` filled in (a document `walk.mp4.anicraft` makes `walk.mp4` of `{name}`), and
+    /// WebM when that has none, as Publish names it (`.webm` first). `None` for an extension
+    /// Publish refuses.
+    pub fn of_output(output: &str, name: Option<&str>) -> Option<Self> {
+        let filled = output.trim().replace("{name}", name.unwrap_or("untitled"));
+        match std::path::Path::new(&filled).extension() {
             None => Self::from_extension(PublishFormat::Video.extensions().first()?),
             Some(e) => Self::from_extension(e.to_str()?),
         }
@@ -382,15 +385,17 @@ pub const MAX_VIDEO_KBITS: u32 = 200_000;
 /// Longest keyframe interval, in frames.
 pub const MAX_KEYFRAME_INTERVAL: u32 = 3_600;
 
-/// How a video is encoded (#752). Each setting is optional; left out, the encoder makes its
-/// usual choice, so a file or script from before these settings exports as it did.
+/// How a video is encoded (#752). Each setting is optional; left out, the export uses what it
+/// used before these settings (crf 18 for H.264 and 30 for VP9, 4:2:0, and the encoder's own
+/// keyframes, rate and profile), so a file or script from before exports as it did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoEncoding {
     /// Constant quality: lower is better and bigger (0 to 51 for H.264, 0 to 63 for VP9).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crf: Option<u32>,
-    /// The most bits a second the video may take, in kbit/s.
+    /// The video stream's bitrate limit, in kbit/s (sound comes on top). H.264 keeps to it over
+    /// a two-second buffer, so it can briefly go above; VP9 keeps its average to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_bitrate: Option<u32>,
     /// The most frames from one keyframe to the next.
@@ -445,6 +450,19 @@ pub enum VideoProblem {
 }
 
 impl VideoProblem {
+    /// The settings it is about: a request that sets any of them must not leave it.
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            VideoProblem::Crf { .. } => &["crf"],
+            VideoProblem::Bitrate => &["max_bitrate"],
+            VideoProblem::KeyframeInterval => &["keyframe_interval"],
+            VideoProblem::ProfileColour { .. } => &["h264_profile", "pixel_format"],
+            VideoProblem::ProfileOnWebm => &["h264_profile"],
+            VideoProblem::LosslessProfile => &["crf", "h264_profile"],
+            VideoProblem::LosslessLimit => &["crf", "max_bitrate"],
+        }
+    }
+
     /// In words, for a command's error.
     pub fn message(self) -> String {
         match self {
@@ -464,31 +482,43 @@ impl VideoProblem {
 }
 
 impl VideoEncoding {
-    /// Why these settings can't make a video, or `None`. `container` is the kind of file when
-    /// it is known; the checks that depend on it wait until then.
+    /// Why these settings can't make a video: the first reason, or `None`. `container` is the
+    /// kind of file when it is known; the checks that depend on it wait until then.
     pub fn problem(&self, container: Option<VideoContainer>) -> Option<VideoProblem> {
+        self.problems(container).into_iter().next()
+    }
+
+    /// Every reason these settings can't make a video, in a fixed order.
+    pub fn problems(&self, container: Option<VideoContainer>) -> Vec<VideoProblem> {
+        let mut out = Vec::new();
         let max_crf = container.map_or(VideoContainer::WebM.max_crf(), VideoContainer::max_crf);
         if self.crf.is_some_and(|c| c > max_crf) {
-            return Some(VideoProblem::Crf { max: max_crf, mp4: container == Some(VideoContainer::Mp4) });
+            out.push(VideoProblem::Crf { max: max_crf, mp4: container == Some(VideoContainer::Mp4) });
         }
         if self.max_bitrate.is_some_and(|b| !(MIN_VIDEO_KBITS..=MAX_VIDEO_KBITS).contains(&b)) {
-            return Some(VideoProblem::Bitrate);
+            out.push(VideoProblem::Bitrate);
         }
         if self.keyframe_interval.is_some_and(|k| !(1..=MAX_KEYFRAME_INTERVAL).contains(&k)) {
-            return Some(VideoProblem::KeyframeInterval);
+            out.push(VideoProblem::KeyframeInterval);
         }
         let pixel_format = self.pixel_format.unwrap_or_default();
         if let Some(profile) = self.h264_profile
             && !profile.takes(pixel_format)
         {
-            return Some(VideoProblem::ProfileColour { profile, pixel_format });
+            out.push(VideoProblem::ProfileColour { profile, pixel_format });
         }
-        match container {
-            Some(VideoContainer::WebM) if self.h264_profile.is_some() => Some(VideoProblem::ProfileOnWebm),
-            Some(VideoContainer::Mp4) if self.crf == Some(0) && self.h264_profile.is_some_and(|p| p != VideoProfile::High444) => Some(VideoProblem::LosslessProfile),
-            Some(VideoContainer::Mp4) if self.crf == Some(0) && self.max_bitrate.is_some() => Some(VideoProblem::LosslessLimit),
-            _ => None,
+        if container == Some(VideoContainer::WebM) && self.h264_profile.is_some() {
+            out.push(VideoProblem::ProfileOnWebm);
         }
+        if container == Some(VideoContainer::Mp4) && self.crf == Some(0) {
+            if self.h264_profile.is_some_and(|p| p != VideoProfile::High444) {
+                out.push(VideoProblem::LosslessProfile);
+            }
+            if self.max_bitrate.is_some() {
+                out.push(VideoProblem::LosslessLimit);
+            }
+        }
+        out
     }
 
     /// Leaves out what [`Self::problem`] refuses whatever the kind of file, for settings read
@@ -695,8 +725,14 @@ mod tests {
         assert!(e(None, None, None, Some(VideoProfile::Main), None).problem(webm).is_some());
         assert!(VideoEncoding::default().problem(mp4).is_none() && VideoEncoding::default().problem(webm).is_none());
         // The kind of file is the one Publish writes: no extension is a WebM, as Publish names it.
-        let kinds = ["{name}.MP4", "out/clip.webm", "{name}", "my.folder/movie", "clip.avi"].map(VideoContainer::of_output);
+        let kinds = ["{name}.MP4", "out/clip.webm", "{name}", "my.folder/movie", "clip.avi"].map(|o| VideoContainer::of_output(o, Some("walk")));
         assert_eq!(kinds, [mp4, webm, webm, webm, None]);
+        // `{name}` is filled in first: a document named walk.mp4 publishes `{name}` as an MP4.
+        assert_eq!((VideoContainer::of_output("{name}", Some("walk.mp4")), VideoContainer::of_output("{name}.mp4", None)), (mp4, mp4));
+        // Every reason is listed, each with the settings it is about.
+        let both = e(Some(0), Some(800), None, Some(VideoProfile::High), None).problems(mp4);
+        assert_eq!(both, [VideoProblem::LosslessProfile, VideoProblem::LosslessLimit]);
+        assert!(both.iter().all(|p| p.keys().contains(&"crf")));
     }
 
     #[test]
