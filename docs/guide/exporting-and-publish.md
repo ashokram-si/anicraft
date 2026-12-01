@@ -78,6 +78,27 @@ AniCraft doesn't bundle a video encoder.
 * Odd sizes are padded to even ones, which most video formats need.
 * Button sounds stay out of the soundtrack.
 
+Publish Settings also has the encoder's settings. Each is **Automatic** until you set it, and
+the video is made as before:
+
+* **Quality** is constant quality: a lower number is a better picture and a bigger file. MP4
+  takes 0 to 51 (18 when automatic); 0 is lossless. WebM takes 0 to 63 (30 when automatic).
+* **Bitrate limit** is for sites and players that ask for one, in kilobits a second. An MP4
+  stays at or under it, measured over two seconds; a WebM keeps to it on average. A lossless
+  MP4 can't keep to one, so that is refused.
+* **Keyframe every** sets the most frames from one keyframe to the next. A video player can
+  only start or jump at a keyframe, and video sites often ask for one every 2 to 5 seconds;
+  left automatic, a short film may have a single keyframe at its start.
+* **Profile** (MP4 only) says which players can decode the file: Baseline for the oldest phones,
+  High for most players, High 4:2:2 and High 4:4:4 for more colour detail.
+* **Colour detail** is 4:2:0 unless you choose 4:2:2 or 4:4:4. 4:2:0 is what every player
+  reads; the others keep sharper colour edges in a bigger file that fewer players open.
+
+If the settings don't fit the file's type (a profile with a `.webm` name, say), Publish Settings
+says so in red and Publish reports it instead of making the video. Scripts and the command line
+set the same things on `file.export_video`: `crf`, `max_bitrate` (kbit/s), `keyframe_interval`
+(frames), `h264_profile` and `pixel_format`.
+
 ### Sprite sheet
 
 One PNG with the frames in a grid, and a `.json` frame map beside it in the common "JSON hash"

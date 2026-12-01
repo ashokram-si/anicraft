@@ -99,6 +99,15 @@ fn settings_refuse_what_publish_couldnt_use() {
         json!({"enabled": true}),
         json!({"profile": 5}),
         json!({"profile": {"gif": {"scale": "big"}}}),
+        json!({"format": "video", "crf": 70}),
+        json!({"format": "video", "crf": "high"}),
+        json!({"format": "video", "max_bitrate": 10}),
+        json!({"format": "video", "keyframe_interval": 0}),
+        json!({"format": "video", "h264_profile": "ultra"}),
+        json!({"format": "video", "pixel_format": "rgb24"}),
+        json!({"format": "video", "h264_profile": "high"}),
+        json!({"format": "video", "output": "{name}.mp4", "crf": 52}),
+        json!({"format": "video", "output": "movie", "h264_profile": "high"}),
     ] {
         assert!(s.execute("publish.settings_set", &bad).is_err(), "{bad}");
     }
@@ -304,4 +313,38 @@ fn plugins_may_read_but_not_change_or_run_publishing() {
     assert!(plugin_may_call("publish.settings_get").is_ok());
     assert!(plugin_may_call("publish.settings_set").is_err());
     assert!(plugin_may_call("file.publish").is_err());
+}
+
+#[test]
+fn video_encoder_settings_are_kept_reset_and_reach_the_export() {
+    let mut s = Session::new(sample::demo());
+    run(&mut s, "publish.settings_set", json!({"format": "video", "enabled": true, "output": "{name}.mp4", "crf": 23, "keyframe_interval": 48, "h264_profile": "high"}));
+    let v = &s.doc.publish.video.encoding;
+    assert_eq!((v.crf, v.keyframe_interval, v.h264_profile.map(|p| p.key()), v.max_bitrate), (Some(23), Some(48), Some("high"), None));
+    let whole = run(&mut s, "publish.settings_get", json!({}))["profile"]["video"].clone();
+    assert_eq!((whole["crf"].as_u64(), whole["h264_profile"].as_str()), (Some(23), Some("high")), "{whole}");
+    // Publish hands the export only what is set.
+    let steps = plan(&s.doc, Some(Path::new("walk.anicraft")), Some(&[PublishFormat::Video])).unwrap();
+    let params = &steps[0].params;
+    assert_eq!((params["crf"].as_u64(), params["keyframe_interval"].as_u64(), params["h264_profile"].as_str()), (Some(23), Some(48), Some("high")));
+    assert!(params.get("max_bitrate").is_none() && params.get("pixel_format").is_none(), "{params}");
+    // null gives a setting back to the encoder.
+    run(&mut s, "publish.settings_set", json!({"format": "video", "crf": null}));
+    assert_eq!(s.doc.publish.video.encoding.crf, None);
+    // Renaming the output to WebM keeps the H.264 profile (nothing is lost on the way); Publish's
+    // export then says what doesn't fit, before ffmpeg starts, and writes nothing.
+    run(&mut s, "publish.settings_set", json!({"format": "video", "output": "{name}.webm"}));
+    assert_eq!(s.doc.publish.video.encoding.h264_profile.map(|p| p.key()), Some("high"));
+    // That mismatch doesn't block other settings; a new one is still refused.
+    run(&mut s, "publish.settings_set", json!({"format": "video", "crf": 28}));
+    assert_eq!(s.doc.publish.video.encoding.crf, Some(28));
+    assert!(s.execute("publish.settings_set", &json!({"format": "video", "crf": 70})).is_err());
+    let dir = temp("encoding");
+    let steps = plan(&s.doc, Some(&dir.join("walk.anicraft")), Some(&[PublishFormat::Video])).unwrap();
+    let mut params = steps[0].params.clone();
+    params["ffmpeg"] = json!(dir.join("no-such-ffmpeg").display().to_string());
+    let err = s.execute(steps[0].command, &params).unwrap_err().to_string();
+    assert!(err.contains("h264_profile") && !err.contains("could not be started"), "{err}");
+    assert!(!dir.join("walk.webm").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }
