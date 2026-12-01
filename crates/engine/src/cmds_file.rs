@@ -107,7 +107,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Lottie Animation…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path, from?, to? (movie frames: every scene in order), background? (default false: transparent), confirm?}",
+            params: "{path (.json; or .tgs for an animated sticker, refused with every rule it breaks: 512 × 512, 60 fps, at most 3 s and 64 KB, no images, text, masks, effects and the like), from?, to? (movie frames: every scene in order), background? (default false: transparent), confirm?} → {written, frames, layers, bytes, report, notes, sticker, json_bytes? and not_checked? (stickers)}",
             mutates: false,
             run: export_lottie,
         },
@@ -965,13 +965,35 @@ fn export_lottie(s: &mut Session, p: &Value) -> Result<Value> {
     let background = opt_bool(p, "background")?.unwrap_or(false);
     let name: String = path.file_stem().map_or_else(|| "AniCraft".into(), |n| n.to_string_lossy().chars().take(128).collect());
     let out = anicraft_render::lottie::to_lottie(&s.doc, &name, from, to, background);
-    crate::vfs::write(&path, out.json.as_bytes())?;
+    // A .tgs is an animated sticker (#756): every rule it breaks is reported, and nothing is
+    // written, since a sticker that breaks one is refused where it is used.
+    let sticker = crate::sticker::is_sticker(&path);
+    let json_bytes = out.json.len();
+    let file = if sticker {
+        let mut problems = crate::sticker::stage_problems(&s.doc.stage, to - from + 1);
+        let lottie: Value = serde_json::from_str(&out.json).map_err(|e| EngineError::Format(format!("the Lottie export isn't JSON: {e}")))?;
+        problems.extend(crate::sticker::content_problems(&lottie));
+        let file = crate::sticker::tgs(&out.json);
+        problems.extend(crate::sticker::size_problem(file.len()));
+        if !problems.is_empty() {
+            return Err(EngineError::State(format!("this can't be an animated sticker (.tgs): {}", problems.join("; "))));
+        }
+        file
+    } else {
+        out.json.into_bytes()
+    };
+    crate::vfs::write(&path, &file)?;
     let summary = if out.report.is_empty() {
         String::new()
     } else {
         format!("Approximated or left out: {}.", out.report.iter().map(|(k, n)| format!("{k} on {n}")).collect::<Vec<_>>().join(", "))
     };
-    Ok(json!({"written": path.display().to_string(), "frames": to - from + 1, "layers": out.layers, "bytes": out.json.len(), "report": summary, "notes": out.report}))
+    let mut result = json!({"written": path.display().to_string(), "frames": to - from + 1, "layers": out.layers, "bytes": file.len(), "report": summary, "notes": out.report, "sticker": sticker});
+    if sticker {
+        result["json_bytes"] = json!(json_bytes);
+        result["not_checked"] = json!(crate::sticker::NOT_CHECKED);
+    }
+    Ok(result)
 }
 
 /// The movie as one web page that plays in a browser, buttons and frame actions included

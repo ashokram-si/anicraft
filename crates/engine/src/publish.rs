@@ -492,6 +492,12 @@ impl Publisher {
             Ok(v) => {
                 out.files.clone_from(&st.outputs);
                 out.message = v.get("report").and_then(Value::as_str).unwrap_or("").to_string();
+                // A sticker says which of its rules nothing could check (#756).
+                if let Some(rules) = v.get("not_checked").and_then(Value::as_array).filter(|r| !r.is_empty()) {
+                    let rules: Vec<&str> = rules.iter().filter_map(Value::as_str).collect();
+                    let note = format!("Check yourself, as nothing can here: {}.", rules.join("; "));
+                    out.message = if out.message.is_empty() { note } else { format!("{} {note}", out.message) };
+                }
             }
             Err(EngineError::Cancelled) => {
                 out.status = Status::Cancelled;

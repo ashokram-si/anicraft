@@ -106,6 +106,24 @@ Some things can't be written exactly; the status bar names them after the export
 * stretched round gradients (drawn as circles), gradient focal points (drawn centred),
   reflected or repeated gradients (drawn extended) and linear-RGB gradients.
 
+#### Animated stickers
+
+End the file name in `.tgs` (in the Export dialog or in Publish Settings' output) to write an
+animated sticker: the same Lottie animation, packed the way the `.tgs` sticker format of the
+Telegram messenger expects. A sticker has to keep that format's rules, so AniCraft checks them
+first and, if the animation breaks any, says which and writes nothing:
+
+* the stage is 512 × 512 pixels and plays at 60 frames a second (**Modify › Document Settings**);
+* it plays at most 3 seconds, which is 180 frames at 60 fps (export a shorter range if it is
+  longer);
+* the file is at most 64 KB;
+* it has no stage colour behind it (turn off **Stage colour as background**), and nothing a
+  sticker can't hold: masks, images, text, solid layers and the like.
+
+Three rules can't be checked, so check them yourself (the status bar and the Publish report
+remind you): artwork must stay inside the 512 × 512 canvas; a sticker plays on a loop, so the
+last frame should run on into the first; and keys with automatic Bézier handles aren't allowed.
+
 ### HTML canvas
 
 One self-contained web page that plays in any modern browser. Open it from your disk, put it on

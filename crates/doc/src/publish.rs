@@ -105,7 +105,7 @@ impl PublishFormat {
             PublishFormat::Apng => &["png", "apng"],
             PublishFormat::Webp => &["webp"],
             PublishFormat::Video => &["webm", "mp4"],
-            PublishFormat::Lottie => &["json"],
+            PublishFormat::Lottie => &["json", "tgs"],
             PublishFormat::SpriteSheet | PublishFormat::Png => &["png"],
             PublishFormat::PngSequence => &[],
             PublishFormat::Svg => &["svg"],

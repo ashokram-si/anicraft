@@ -85,6 +85,7 @@ pub mod params;
 pub mod plugin_export;
 pub mod player;
 pub mod publish;
+pub mod sticker;
 pub mod vfs;
 pub mod video;
 mod cmds_video;
@@ -1497,6 +1498,8 @@ mod frame_ops_tests;
 mod tests_audio_keys;
 #[cfg(test)]
 mod video_tests;
+#[cfg(test)]
+mod sticker_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]

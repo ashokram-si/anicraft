@@ -41,7 +41,7 @@ This page is generated from the command registry, so it always matches the versi
 - **Export Animated WebP…** `file.export_webp` · File › Export
   Parameters: `{path (.webp; lossless), from?, to? (movie frames: every scene in order), scale?, loop? (true (default): forever; false: once; or how many times it plays), background? (default false: transparent), confirm?}`
 - **Export Lottie Animation…** `file.export_lottie` · File › Export
-  Parameters: `{path, from?, to? (movie frames: every scene in order), background? (default false: transparent), confirm?}`
+  Parameters: `{path (.json; or .tgs for an animated sticker, refused with every rule it breaks: 512 × 512, 60 fps, at most 3 s and 64 KB, no images, text, masks, effects and the like), from?, to? (movie frames: every scene in order), background? (default false: transparent), confirm?} → {written, frames, layers, bytes, report, notes, sticker, json_bytes? and not_checked? (stickers)}`
 - **Export HTML Canvas…** `file.export_html` · File › Export
   Parameters: `{path (.html: one self-contained page), title? (default: the file name), sound? (default true: embed the movie's sounds), fit? (default true: scale to the browser window), confirm?}`
 - **Publish Settings…** `publish.settings_get` · **Ctrl+Shift+F12** (macOS **⇧⌘F12**)

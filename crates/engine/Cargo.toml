@@ -30,11 +30,11 @@ craft-webp.workspace = true
 regex.workspace = true
 # CSV and TSV data tables (ADR 0118).
 craft-csv.workspace = true
+# Deflate for animated stickers (.tgs, gzip; already in the tree through craft-xfl and the PNG stack).
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 anicraft-xml.workspace = true
-# Packs the XFL corpus into .fla archives in tests (ADR 0054; already in the tree through xfl).
-miniz_oxide = "0.8"
 # Plug-in test fixtures written in WebAssembly text (Apache-2.0 WITH LLVM-exception).
 wat = "1.228"
 

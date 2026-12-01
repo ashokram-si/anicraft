@@ -3973,7 +3973,9 @@ impl App {
             "file.export_lottie" => {
                 let report = v["report"].as_str().filter(|r| !r.is_empty()).map(|r| format!(" {r}")).unwrap_or_default();
                 let done = trn!("Exported {path} ({n} frame, {layers} layers).", "Exported {path} ({n} frames, {layers} layers).", v["frames"].as_u64().unwrap_or(0), path = v["written"].as_str().unwrap_or(""), layers = v["layers"]);
-                self.status_ok(format!("{done}{report}"));
+                // A sticker's rules that nothing could check (#756), for the artist to look at.
+                let unchecked = if v["sticker"].as_bool() == Some(true) { format!(" {}", tr!("Check yourself: the artwork stays inside the canvas, the last frame runs on into the first, and no key has automatic Bézier handles.")) } else { String::new() };
+                self.status_ok(format!("{done}{report}{unchecked}"));
             }
             // In a browser a sequence's frames arrive as one archive named after the folder.
             "file.export_png_sequence" | "file.export_svg_sequence" if self.web_archive.is_some() => self.status_ok(tr!("Exported {path} to your downloads", path = self.web_archive.as_deref().unwrap_or(""))),

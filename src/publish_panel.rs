@@ -497,6 +497,7 @@ fn options(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
         PublishFormat::Lottie => {
             range_row(app, ui, f, p.lottie.range);
             check(app, ui, f, "background", p.lottie.background, tr!("Stage colour as background"), tr!("Off: transparent"));
+            form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("End the name in .tgs for an animated sticker: 512 × 512, 60 fps, at most 3 seconds and 64 KB, with no stage colour behind it.")));
         }
         PublishFormat::SpriteSheet => {
             let sh = &p.sprite_sheet;

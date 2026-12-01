@@ -305,3 +305,11 @@ fn plugins_may_read_but_not_change_or_run_publishing() {
     assert!(plugin_may_call("publish.settings_set").is_err());
     assert!(plugin_may_call("file.publish").is_err());
 }
+
+#[test]
+fn a_lottie_output_without_an_extension_stays_json_now_that_tgs_is_one_too() {
+    let mut s = Session::new(sample::demo());
+    run(&mut s, "publish.settings_set", json!({"format": "lottie", "enabled": true, "output": "{name}"}));
+    let steps = plan(&s.doc, Some(Path::new("wave.anicraft")), Some(&[PublishFormat::Lottie])).unwrap();
+    assert!(steps[0].params["path"].as_str().unwrap().ends_with("wave.json"));
+}
