@@ -95,8 +95,9 @@ pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<
     let mut a: Vec<String> = vec!["-pix_fmt".into(), e.pixel_format.unwrap_or_default().key().into()];
     match container {
         VideoContainer::WebM => {
-            // VP9's constant quality; with a limit, constrained quality: -b:v holds the average to
-            // it (libvpx takes no per-second ceiling from -maxrate here; measured with ffmpeg 9.1).
+            // VP9's constant quality; with a limit, constrained quality: -b:v is the most it aims
+            // for, which hard content can go above (libvpx takes no ceiling from -maxrate here;
+            // measured with ffmpeg 9.1).
             let limit = e.max_bitrate.map_or_else(|| "0".to_string(), |b| format!("{b}k"));
             a.extend(["-c:v", "libvpx-vp9", "-b:v", &limit, "-crf", &crf, "-row-mt", "1"].map(String::from));
         }

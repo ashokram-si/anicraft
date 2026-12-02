@@ -395,7 +395,8 @@ pub struct VideoEncoding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crf: Option<u32>,
     /// The video stream's bitrate limit, in kbit/s (sound comes on top). H.264 keeps to it over
-    /// a two-second buffer, so it can briefly go above; VP9 keeps its average to it.
+    /// a two-second buffer, so it can briefly go above; VP9 aims to stay under it, and hard
+    /// content can go above it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_bitrate: Option<u32>,
     /// The most frames from one keyframe to the next.

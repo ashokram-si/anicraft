@@ -458,7 +458,7 @@ fn encoding_rows(app: &mut App, ui: &mut egui::Ui, f: PublishFormat, v: &VideoSe
     let kind = container.unwrap_or(VideoContainer::WebM);
     let fps = app.s.doc.stage.fps;
     optional_number(app, ui, f, OptionalNumber { key: "crf", label: tr!("Quality"), unset: tr!("Automatic"), tip: tr!("Lower is better quality and a bigger file"), value: e.crf, start: kind.default_crf(), range: 0..=kind.max_crf(), suffix: String::new() });
-    optional_number(app, ui, f, OptionalNumber { key: "max_bitrate", label: tr!("Bitrate limit"), unset: tr!("None"), tip: tr!("About the most the video may take each second, sound not counted: an MP4 can go above it for a moment, a WebM keeps its average under it"), value: e.max_bitrate, start: 8_000, range: MIN_VIDEO_KBITS..=MAX_VIDEO_KBITS, suffix: format!(" {}", tr!("kbit/s")) });
+    optional_number(app, ui, f, OptionalNumber { key: "max_bitrate", label: tr!("Bitrate limit"), unset: tr!("None"), tip: tr!("About the most the video may take each second, sound not counted: an MP4 can go above it for a moment, a WebM aims to stay under it, and hard content can go above it"), value: e.max_bitrate, start: 8_000, range: MIN_VIDEO_KBITS..=MAX_VIDEO_KBITS, suffix: format!(" {}", tr!("kbit/s")) });
     // Two seconds' worth of frames to start from.
     let start = ((fps * 2.0).round() as u32).clamp(1, MAX_KEYFRAME_INTERVAL);
     let tip = tr!("The most frames from one keyframe to the next. Video sites often ask for one every 2 to 5 seconds.");
