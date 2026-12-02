@@ -74,6 +74,11 @@ fn a_movie_that_breaks_the_rules_is_refused_with_each_one_and_nothing_written() 
     let mut s = sticker_stage();
     let e = s.execute("file.export_lottie", &json!({"path": path.display().to_string(), "background": true})).unwrap_err().to_string();
     assert!(e.contains("stage colour") && !e.contains("fps"), "{e}");
+    // A rate a hair off 60 would be written as 59.999: refused.
+    let mut near = sticker_stage();
+    near.doc.stage.fps = 59.9991;
+    let e = near.execute("file.export_lottie", &json!({"path": path.display().to_string()})).unwrap_err().to_string();
+    assert!(e.contains("59.9991 fps"), "{e}");
     let mut long = sample::stress(1, 1, 200);
     long.stage = s.doc.stage;
     let mut s = Session::new(long);

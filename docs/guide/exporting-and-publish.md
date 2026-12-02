@@ -118,7 +118,11 @@ first and, if the animation breaks any, says which and writes nothing:
   longer);
 * the file is at most 64 KB;
 * it has no stage colour behind it (turn off **Stage colour as background**), and nothing a
-  sticker can't hold: masks, images, text, solid layers and the like.
+  sticker can't hold, such as masks, solid layers, image layers or layer effects.
+
+Bitmaps and bitmap fills aren't written into a Lottie export at all (the export's report names
+them), so a sticker comes out without them rather than being refused: check that it still looks
+right. Text is written as shapes, which a sticker can hold.
 
 Three rules can't be checked, so check them yourself (the status bar and the Publish report
 remind you): artwork must stay inside the 512 × 512 canvas; a sticker plays on a loop, so the

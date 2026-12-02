@@ -32,7 +32,9 @@ pub fn stage_problems(stage: &Stage, frames: u32) -> Vec<String> {
     if (stage.width, stage.height) != (SIDE, SIDE) {
         out.push(format!("the stage is {} × {}, and a sticker is {SIDE} × {SIDE}", stage.width, stage.height));
     }
-    if (stage.fps - FPS).abs() > 0.001 {
+    // Exactly 60: the Lottie keeps the stage's rate to three decimals, so a rate a hair off
+    // (59.9991) would be written as something other than 60.
+    if stage.fps != FPS {
         out.push(format!("the frame rate is {} fps, and a sticker plays at {FPS}", stage.fps));
     }
     // Measured at the sticker's own rate, which the movie will play at once its rate is right.
