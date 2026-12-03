@@ -982,9 +982,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         for (r, id, salt, label, on) in [(eye, "layer.toggle_visible", "eye", tr!("Show {name}", name = name), layer.visible), (lock, "layer.toggle_lock", "lock", tr!("Lock {name}", name = name), layer.locked), (outl, "layer.toggle_outline", "outline", tr!("Outline {name}", name = name), layer.outline)].into_iter().take(if is_camera { 2 } else { 3 }) {
             let rr = ui.interact(r, ui.scope_id().with((salt, layer.id.0)), Sense::click());
             a11y::control(ui, &rr, Role::CheckBox, &label, Some(on));
-            let rr = if salt == "outline" { rr.on_hover_text(tr!("View as outlines in the layer's colour (on the stage only)")) } else { rr };
+            let rr = match salt {
+                "eye" => rr.on_hover_text(tr!("Show or hide the layer (Alt-click: every other layer)")),
+                "lock" => rr.on_hover_text(tr!("Lock or unlock the layer (Alt-click: every other layer)")),
+                _ => rr.on_hover_text(tr!("View as outlines in the layer's colour, on the stage only (Alt-click: every other layer)")),
+            };
             if rr.clicked() {
-                app.run(id, json!({"layer": layer.id.0}));
+                // Alt-click: every other layer (#804), as the onion button's Alt-click.
+                if ui.input(|inp| inp.modifiers.alt) {
+                    if let Some(v) = app.run(id, json!({"layer": layer.id.0, "others": true})) {
+                        let on = v["on"].as_bool().unwrap_or(false);
+                        app.status_ok(match (salt, on) {
+                            ("eye", false) => tr!("Every other layer hidden (Alt-click again to show them)"),
+                            ("eye", true) => tr!("Every other layer shown"),
+                            ("lock", true) => tr!("Every other layer locked (Alt-click again to unlock them)"),
+                            ("lock", false) => tr!("Every other layer unlocked"),
+                            (_, true) => tr!("Every other layer as outlines (Alt-click again for their artwork)"),
+                            (_, false) => tr!("Every other layer shows its artwork"),
+                        });
+                    }
+                } else {
+                    app.run(id, json!({"layer": layer.id.0}));
+                }
             }
         }
         if let Some(at) = attach_t {

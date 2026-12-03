@@ -68,6 +68,11 @@
     Create keyframe, the loop mode, a size slider and a pin. The arrow keys move through the
     frames and Enter picks. `library.symbol_frames` lists a symbol's frames a page at a time,
     and `element.set_loop` takes `keyframe: true`.
+* **Alt-click a layer's eye, padlock or outline button to set every other layer** (#804): hides,
+  locks or outlines all the other layers, and once they all are, the next Alt-click shows,
+  unlocks or clears them again. Each is one undo step. The clicked layer, what it holds, the folders it is in and the camera
+  are left alone. Scripts pass `others: true` to `layer.toggle_visible`, `layer.toggle_lock` or
+  `layer.toggle_outline`.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

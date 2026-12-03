@@ -420,11 +420,11 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Rename Layer** `layer.rename` · changes the document
   Parameters: `{name, layer?}`
 - **Show/Hide Layer** `layer.toggle_visible` · changes the document
-  Parameters: `{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the eye above the layers: hides them all when all show, else shows them all)}`
+  Parameters: `{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the eye above the layers: hides them all when all show, else shows them all), others?: true (every layer but this one, what it holds, the folders it is in and the camera, as an Alt-click on its eye: hides them when any shows, else shows them)}`
 - **Lock/Unlock Layer** `layer.toggle_lock` · changes the document
-  Parameters: `{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the padlock above the layers: unlocks them all when all are locked, else locks them all)}`
+  Parameters: `{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the padlock above the layers: unlocks them all when all are locked, else locks them all), others?: true (every layer but this one, what it holds, the folders it is in and the camera, as an Alt-click on its padlock: locks them when any is unlocked, else unlocks them)}`
 - **Outline Layer** `layer.toggle_outline` · changes the document
-  Parameters: `{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the square above the layers: back to artwork when all are outlines, else all as outlines)}`
+  Parameters: `{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the square above the layers: back to artwork when all are outlines, else all as outlines), others?: true (every layer but this one, what it holds, the folders it is in and the camera, as an Alt-click on its square: outlines them when any shows its artwork, else back to artwork)}`
 - **Select Layer** `layer.select`
   Parameters: `{layer: id} or {index}, select?: bool (also select all of its artwork at the playhead, as a click on the layer's name does; nothing on a locked or hidden layer), add?: "toggle" (Ctrl-click: the layer joins or leaves the layers selected with the active one) | "range" (Shift-click: every layer from the active one to this one) → {layer: the active layer, layers: [the selected layers, top to bottom]}`
 - **Move Layer To** `layer.move` · changes the document

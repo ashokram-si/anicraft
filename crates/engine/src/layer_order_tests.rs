@@ -234,6 +234,59 @@ fn the_buttons_above_the_layers_show_lock_and_outline_every_layer() {
     assert!(s.execute("layer.toggle_visible", &json!({"all": "yes"})).is_err());
 }
 
+#[test]
+fn an_alt_click_shows_locks_and_outlines_every_other_layer() {
+    let (mut s, [a, b, c, _, _]) = five();
+    let state = |s: &Session, f: fn(&anicraft_doc::Layer) -> bool| s.timeline().layers.iter().map(|l| f(l)).collect::<Vec<_>>();
+    let visible = |s: &Session| state(s, |l| l.visible);
+    let locked = |s: &Session| state(s, |l| l.locked);
+    let outline = |s: &Session| state(s, |l| l.outline);
+
+    // Alt-click on C's eye: the others hide and C stays shown, in one undo step; again, they show.
+    let r = run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true}));
+    assert_eq!((r["on"].as_bool(), r["changed"].as_u64()), (Some(false), Some(4)));
+    assert_eq!(visible(&s), [false, false, true, false, false]);
+    s.undo().unwrap();
+    assert_eq!(visible(&s), [true; 5]);
+    run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true}));
+    run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true}));
+    assert_eq!(visible(&s), [true; 5]);
+    // C's own state is its own: hidden, it stays hidden while the others change.
+    run(&mut s, "layer.toggle_visible", json!({"layer": c.0}));
+    run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true}));
+    assert_eq!(visible(&s), [false; 5]);
+    run(&mut s, "layer.toggle_visible", json!({"all": true, "on": true}));
+    // Some others already locked: one Alt-click locks the rest; again, unlocks them.
+    run(&mut s, "layer.toggle_lock", json!({"layer": a.0}));
+    run(&mut s, "layer.toggle_lock", json!({"layer": b.0, "others": true}));
+    assert_eq!(locked(&s), [true, true, true, false, true]);
+    run(&mut s, "layer.toggle_lock", json!({"layer": b.0, "others": true}));
+    assert_eq!(locked(&s), [false; 5]);
+    run(&mut s, "layer.toggle_outline", json!({"layer": a.0, "others": true}));
+    assert_eq!(outline(&s), [true, true, true, true, false]);
+
+    // In a folder: the folder holding the clicked layer stays shown (hiding it would hide the
+    // layer too), and so do the folder's layers when the folder itself is Alt-clicked.
+    let (mut s, [_, b, c, d, _]) = five();
+    run(&mut s, "layer.select", json!({"layer": b.0}));
+    run(&mut s, "layer.select", json!({"layer": d.0, "add": "range"}));
+    let f = LayerId(run(&mut s, "layer.new_folder", json!({"name": "F"}))["layer"].as_u64().unwrap());
+    assert_eq!(stack(&s), ["E", "F", ".D", ".C", ".B", "A"]);
+    run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true}));
+    assert_eq!(visible(&s), [false, true, false, true, false, false]);
+    assert!(!s.timeline().hidden_by_folder(3), "C still shows");
+    run(&mut s, "layer.toggle_visible", json!({"all": true, "on": true}));
+    run(&mut s, "layer.toggle_visible", json!({"layer": f.0, "others": true}));
+    assert_eq!(visible(&s), [false, true, true, true, true, false]);
+
+    // The camera is left alone, and 'all' with 'others' is refused.
+    run(&mut s, "camera.add", json!({}));
+    run(&mut s, "layer.toggle_visible", json!({"all": true, "on": true}));
+    run(&mut s, "layer.toggle_visible", json!({"layer": f.0, "others": true}));
+    assert!(s.timeline().layers.iter().find(|l| l.kind == LayerKind::Camera).unwrap().visible);
+    assert!(s.execute("layer.toggle_visible", &json!({"layer": f.0, "others": true, "all": true})).is_err());
+}
+
 /// The layers selected in the layer list, by name, top down.
 fn picked(s: &Session) -> Vec<String> {
     s.picked_layers().iter().filter_map(|id| s.timeline().layer(*id)).map(|l| l.name.clone()).collect()
