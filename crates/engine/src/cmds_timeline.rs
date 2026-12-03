@@ -50,9 +50,9 @@ pub fn specs() -> Vec<CommandSpec> {
         c("layer.new_folder", "New Folder", "Insert/Timeline", None, "{name?, wrap?: bool (default: true when several layers are selected: they go into the new folder, which lands where the top one was; false: an empty folder above the active layer)}", true, new_folder),
         c("layer.delete", "Delete Layer", "Modify/Timeline", None, "{layer? | layers?: [ids] (default: every layer selected in the layer list; a folder goes with its contents)}", true, delete_layer),
         c("layer.rename", "Rename Layer", "", None, "{name, layer?}", true, rename_layer),
-        c("layer.toggle_visible", "Show/Hide Layer", "", None, "{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the eye above the layers: hides them all when all show, else shows them all), others?: true (every layer but this one, what it holds, the folders it is in and the camera, as an Alt-click on its eye: hides them when any shows, else shows them)}", true, |s, p| toggle(s, p, |l| &mut l.visible, true)),
-        c("layer.toggle_lock", "Lock/Unlock Layer", "", None, "{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the padlock above the layers: unlocks them all when all are locked, else locks them all), others?: true (every layer but this one, what it holds, the folders it is in and the camera, as an Alt-click on its padlock: locks them when any is unlocked, else unlocks them)}", true, |s, p| toggle(s, p, |l| &mut l.locked, false)),
-        c("layer.toggle_outline", "Outline Layer", "", None, "{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the square above the layers: back to artwork when all are outlines, else all as outlines), others?: true (every layer but this one, what it holds, the folders it is in and the camera, as an Alt-click on its square: outlines them when any shows its artwork, else back to artwork)}", true, |s, p| toggle(s, p, |l| &mut l.outline, false)),
+        c("layer.toggle_visible", "Show/Hide Layer", "", None, "{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the eye above the layers: hides them all when all show, else shows them all), others?: true (every layer but this one, what it holds, the folders and mask it is in, and the camera, as an Alt-click on its eye: hides them when any shows, else shows them)}", true, |s, p| toggle(s, p, |l| &mut l.visible, true)),
+        c("layer.toggle_lock", "Lock/Unlock Layer", "", None, "{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the padlock above the layers: unlocks them all when all are locked, else locks them all), others?: true (every layer but this one, what it holds, the folders and mask it is in, and the camera, as an Alt-click on its padlock: locks them when any is unlocked, else unlocks them)}", true, |s, p| toggle(s, p, |l| &mut l.locked, false)),
+        c("layer.toggle_outline", "Outline Layer", "", None, "{layer?, on?: bool (default: the other way), all?: true (every layer but the camera, as the square above the layers: back to artwork when all are outlines, else all as outlines), others?: true (every layer but this one, what it holds, the folders and mask it is in, and the camera, as an Alt-click on its square: outlines them when any shows its artwork, else back to artwork)}", true, |s, p| toggle(s, p, |l| &mut l.outline, false)),
         c("layer.select", "Select Layer", "", None, "{layer: id} or {index}, select?: bool (also select all of its artwork at the playhead, as a click on the layer's name does; nothing on a locked or hidden layer), add?: \"toggle\" (Ctrl-click: the layer joins or leaves the layers selected with the active one) | \"range\" (Shift-click: every layer from the active one to this one) → {layer: the active layer, layers: [the selected layers, top to bottom]}", false, select_layer),
         c("layer.move_up", "Move Layer Up", "Modify/Timeline", None, "{layer?}", true, |s, p| move_layer(s, p, -1)),
         c("layer.move_down", "Move Layer Down", "Modify/Timeline", None, "{layer?}", true, |s, p| move_layer(s, p, 1)),
@@ -1033,20 +1033,14 @@ fn toggle(s: &mut Session, p: &Value, field: fn(&mut Layer) -> &mut bool, rest: 
         return Err(EngineError::Param("pass 'all' or 'others', not both".into()));
     }
     if others {
-        // An Alt-click on a layer's button (#804): every other layer, sparing what would take
-        // this one with it (the folders it is in) and what it shows (what it holds).
+        // An Alt-click on a layer's button (#804): every other layer, sparing what it holds and
+        // what it is in (its folders, which would hide or lock it too, and its mask, which would
+        // change how it looks).
         let lid = opt_u64(p, "layer")?.map_or(s.layer, LayerId);
         let tl = crate::editing::edited_mut(&mut s.doc, s.scene, &s.editing)?;
         let i = tl.layers.iter().position(|l| l.id == lid).ok_or_else(|| EngineError::State(format!("no layer with id {}", lid.0)))?;
-        let mut spared: Vec<LayerId> = tl.layers[tl.group_range(i)].iter().map(|l| l.id).collect();
-        let mut up = tl.layers[i].parent;
-        while let Some(pid) = up {
-            let Some(parent) = tl.layer(pid) else { break };
-            if parent.kind == LayerKind::Folder {
-                spared.push(pid);
-            }
-            up = parent.parent;
-        }
+        let held = tl.group_range(i);
+        let spared: Vec<LayerId> = tl.layers.iter().enumerate().filter(|(j, l)| held.contains(j) || tl.is_inside(i, l.id)).map(|(_, l)| l.id).collect();
         let read = |l: &Arc<Layer>| *field(&mut Layer::clone(l));
         let other = |l: &Arc<Layer>| l.kind != LayerKind::Camera && !spared.contains(&l.id);
         let any_at_rest = tl.layers.iter().filter(|l| other(l)).any(|l| read(l) == rest);

@@ -287,6 +287,37 @@ fn an_alt_click_shows_locks_and_outlines_every_other_layer() {
     assert!(s.execute("layer.toggle_visible", &json!({"layer": f.0, "others": true, "all": true})).is_err());
 }
 
+#[test]
+fn an_alt_click_spares_the_mask_over_the_layer_and_a_folder_in_a_folder() {
+    let (mut s, [_, b, c, _, _]) = five();
+    let visible = |s: &Session| s.timeline().layers.iter().map(|l| l.visible).collect::<Vec<_>>();
+    // B masked by C: hiding C would show B unmasked, so an Alt-click on B leaves C as it is,
+    // and one on C leaves B (what it masks).
+    run(&mut s, "layer.toggle_mask", json!({"layer": c.0}));
+    assert_eq!(stack(&s), ["E", "D", "C", ".B", "A"]);
+    run(&mut s, "layer.toggle_visible", json!({"layer": b.0, "others": true}));
+    assert_eq!(visible(&s), [false, false, true, true, false]);
+    s.undo().unwrap();
+    run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true}));
+    assert_eq!(visible(&s), [false, false, true, true, false]);
+    // Forced to where the others already are, nothing changes and no empty undo step is left:
+    // the next undo takes back the Alt-click.
+    let r = run(&mut s, "layer.toggle_visible", json!({"layer": c.0, "others": true, "on": false}));
+    assert_eq!(r["changed"].as_u64(), Some(0));
+    s.undo().unwrap();
+    assert_eq!(visible(&s), [true; 5]);
+
+    // D in a folder G in a folder F: both folders stay shown.
+    let (mut s, [_, _, _, d, _]) = five();
+    let g = new_folder(&mut s, "G");
+    let f = new_folder(&mut s, "F");
+    run(&mut s, "layer.move", json!({"layer": g.0, "into": f.0}));
+    run(&mut s, "layer.move", json!({"layer": d.0, "into": g.0}));
+    assert_eq!(stack(&s), ["F", ".G", "..D", "E", "C", "B", "A"]);
+    run(&mut s, "layer.toggle_visible", json!({"layer": d.0, "others": true}));
+    assert_eq!(visible(&s), [true, true, true, false, false, false, false]);
+}
+
 /// The layers selected in the layer list, by name, top down.
 fn picked(s: &Session) -> Vec<String> {
     s.picked_layers().iter().filter_map(|id| s.timeline().layer(*id)).map(|l| l.name.clone()).collect()

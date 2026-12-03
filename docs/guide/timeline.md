@@ -87,8 +87,8 @@ The camera layer is left alone.
 Alt-click a row's eye, padlock or square to do the same to **every other layer**: Alt-click the
 eye to hide all the others and work on this one alone, and Alt-click it again to show them. The
 layer you click keeps its own state, and so do the layers inside it (a folder's layers, a mask's
-masked layers) and the folders it is in, since hiding or locking those would hide or lock it
-too. It is one undo step.
+masked layers), the folders it is in, since hiding or locking those would hide or lock it too,
+and the mask over it, since a hidden mask would show it unmasked. It is one undo step.
 
 To work on one layer without the others' rows in the way, click the **View only the active
 layer** button beside the **Layers** heading (the one after the parenting view's): the timeline

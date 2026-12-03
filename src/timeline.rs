@@ -993,6 +993,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if let Some(v) = app.run(id, json!({"layer": layer.id.0, "others": true})) {
                         let on = v["on"].as_bool().unwrap_or(false);
                         app.status_ok(match (salt, on) {
+                            // Nothing but this layer, what it holds and what it is in.
+                            _ if v["changed"].as_u64() == Some(0) => tr!("No other layer to change"),
                             ("eye", false) => tr!("Every other layer hidden (Alt-click again to show them)"),
                             ("eye", true) => tr!("Every other layer shown"),
                             ("lock", true) => tr!("Every other layer locked (Alt-click again to unlock them)"),
