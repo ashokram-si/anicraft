@@ -563,6 +563,8 @@ pub struct App {
     pub align_to_stage: bool,
     /// Whether swatch clicks set the stroke or the fill (the Colour and Swatches panels).
     pub colour_target: crate::swatches_panel::ColourTarget,
+    /// The swatch under the pointer this frame (#436); the stage shows it from the next frame.
+    pub paint_preview_next: Option<anicraft_engine::paint_preview::PaintPreview>,
     /// The swatch picked in the Swatches panel (Duplicate and Delete act on it).
     pub swatch_sel: Option<usize>,
     /// Subselection: selected anchors and handles.
@@ -571,8 +573,8 @@ pub struct App {
     pub width_sel: Option<(anicraft_engine::doc::ElementId, usize)>,
     /// Opens the Tools bar's fill swatch picker on the next frame (the `swatches` screenshot).
     pub open_fill_swatch: bool,
-    /// The Properties panel's Scale lock (#304; view state, not undoable): while on, editing
-    /// one Scale axis adjusts the other so the selection keeps its width:height proportion.
+    /// The shared Scale lock for Properties and Array stop editing (#304): while on, editing
+    /// one Scale axis adjusts the other to keep its width:height proportion.
     pub scale_lock: bool,
     /// Free Transform's own state (ADR 0111; view state): the transformation point held for a
     /// selection that can't keep one, and the box a drag began with.
@@ -604,6 +606,8 @@ pub struct App {
     pub tl_layer_w_drag: Option<f32>,
     /// Where the panels are (ADR 0075): the current workspace's arrangement.
     pub dock: crate::dock::Layout,
+    /// Array panel settings and live (revertible) preview.
+    pub array_panel: crate::array_panel::State,
     /// The dock's view state: a tab being dragged, where groups were drawn.
     pub dock_view: crate::dock_ui::DockView,
     /// Window › Hide Panels (F4): the arrangement to bring back, while every panel is hidden.
@@ -670,6 +674,7 @@ pub struct App {
     /// The open documents (ADR 0112): the one being edited is `s`, the others wait in their
     /// tabs. Closing one, or the window, with unsaved changes asks first (`tabs::CloseFlow`).
     pub tabs: crate::tabs::Tabs,
+    pub(crate) array_quit_pending: bool,
     /// The window may close: every document's unsaved changes were saved or given up.
     pub allow_close: bool,
     /// The file dialog a command asked for (command, parameter, title, file name), shown at the
@@ -791,7 +796,7 @@ pub const VIEW_SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+F3", "view.movie_explorer"),
     // Window › each panel, open and closed from the keyboard with Animate's keys (#456), and F4
     // for all of them at once. (Animate's Align key, Ctrl+K, is the command palette here: Align,
-    // Layer Depth and the Motion Editor take a key in the shortcut editor, `VIEW_UNBOUND`.)
+    // Layer Depth, the Motion Editor and Array take a key in the shortcut editor, `VIEW_UNBOUND`.)
     ("Ctrl+Alt+T", "view.panel.timeline"),
     ("Ctrl+F2", "view.panel.tools"),
     ("Ctrl+F3", "view.panel.properties"),
@@ -813,7 +818,7 @@ pub const VIEW_SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 /// View actions without a default key: they can be given one in the shortcut editor.
-pub const VIEW_UNBOUND: &[&str] = &["view.panel.align", "view.panel.layer_depth", "view.panel.motion_editor", "view.panel.frame_picker"];
+pub const VIEW_UNBOUND: &[&str] = &["view.panel.align", "view.panel.layer_depth", "view.panel.motion_editor", "view.panel.array", "view.panel.frame_picker"];
 
 impl App {
     /// Show the last update's result once the native window begins drawing.
@@ -960,6 +965,7 @@ impl App {
             bucket_gap: GapSize::default(),
             align_to_stage: false,
             colour_target: Default::default(),
+            paint_preview_next: None,
             swatch_sel: None,
             points: Vec::new(),
             width_sel: None,
@@ -979,6 +985,7 @@ impl App {
             tl_parent_dots: Vec::new(),
             tl_layer_w_drag: None,
             dock: prefs.workspaces.layout(),
+            array_panel: Default::default(),
             dock_view: Default::default(),
             manage_workspaces: Default::default(),
             me_prop: anicraft_engine::doc::Property::X,
@@ -1012,6 +1019,7 @@ impl App {
             ease: None,
             show_shortcuts: false,
             tabs: crate::tabs::Tabs::new(placeholder),
+            array_quit_pending: false,
             allow_close: false,
             #[cfg(not(target_arch = "wasm32"))]
             file_request: None,
@@ -1143,6 +1151,12 @@ impl App {
     }
 
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
+        if self.s.array_preview_active() && let Some(redo) = crate::array_panel::history_action(id) {
+            return crate::array_panel::history_command(self, redo);
+        }
+        if crate::array_panel::blocked(self) {
+            return None;
+        }
         // Strokes still on their way in are painted first: commands run in the order they
         // were asked for (ADR 0129).
         crate::ink::flush(self);
@@ -1162,6 +1176,7 @@ impl App {
         }
         match result {
             Ok(v) => {
+                self.array_panel.check_draft(&self.s);
                 if matches!(id, "edit.copy" | "edit.cut" | "timeline.copy_frames" | "timeline.cut_frames" | "frames.copy" | "frames.cut") {
                     self.copied = true;
                 }
@@ -1188,10 +1203,10 @@ impl App {
     /// Something the system asked of the app outside its windows (ADR 0062): documents open as
     /// a drop on the window does, through the unsaved-changes guard; a quit goes through the
     /// close guard.
-    pub fn system_request(&mut self, ctx: &egui::Context, r: platform::SystemRequest) {
+    pub fn system_request(&mut self, r: platform::SystemRequest) {
         match r {
             platform::SystemRequest::Open(files) => crate::drop::open_from_system(self, &files),
-            platform::SystemRequest::Quit => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
+            platform::SystemRequest::Quit => crate::tabs::quit(self),
         }
     }
 
@@ -1349,11 +1364,13 @@ impl App {
         }
         let mut p = self.prefs.clone();
         if let Some(t) = theme {
+            p.preserve_theme_for_run();
             p.theme = t;
             p.theme_file = None;
             p.theme_follows_system = Some(false);
         }
         if let Some(file) = theme_file {
+            p.preserve_theme_for_run();
             // The file's folder is the themes folder for this run.
             self.themes_dir = file.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() });
             self.themes = self.themes_dir.as_deref().map(crate::theme_file::Library::scan).unwrap_or_default();
@@ -1361,7 +1378,10 @@ impl App {
             p.theme = self.themes.get(p.theme_file.as_deref().unwrap_or("")).and_then(|e| e.theme.as_ref().ok()).map_or(theme::Palette::Graphite, |t| t.base);
             p.theme_follows_system = Some(false);
         }
-        p.ui_scale = scale.unwrap_or(p.ui_scale);
+        if let Some(s) = scale {
+            p.preserve_scale_for_run();
+            p.ui_scale = s;
+        }
         self.prefs = p.sanitized();
         self.apply_prefs(ctx);
     }
@@ -1425,18 +1445,27 @@ impl App {
         keys
     }
 
-    pub fn save_prefs(&mut self) {
+    /// Saves the preferences; false when that failed (the status bar then says why).
+    pub fn save_prefs(&mut self) -> bool {
         if self.shot.is_none()
             && let Err(e) = self.prefs.save()
         {
             self.status_err(tr!("Could not save preferences: {e}", e = e));
+            return false;
         }
+        true
     }
 
     pub fn set_prefs(&mut self, ctx: &egui::Context, p: prefs::Prefs) {
-        let p = p.sanitized();
+        let mut p = p.sanitized();
         if p == self.prefs {
             return;
+        }
+        if p.theme != self.prefs.theme || p.theme_file != self.prefs.theme_file || p.theme_follows_system != self.prefs.theme_follows_system {
+            p.commit_theme();
+        }
+        if p.ui_scale != self.prefs.ui_scale {
+            p.commit_scale();
         }
         self.prefs = p;
         self.apply_prefs(ctx);
@@ -3459,6 +3488,31 @@ impl App {
                 }
                 self.tool = Tool::Width;
             }
+            Some(which @ ("array" | "array-hidden" | "array-polish" | "array-polish-off" | "array-radial" | "array-grid" | "array-grid-flipped" | "array-grid-stagger" | "array-grid-unique")) => {
+                crate::array_panel::screenshot(self, which);
+            }
+            Some("array-history") if self.shot.is_some() => {
+                crate::array_panel::screenshot(self, "array-transform");
+                if let Some(crate::array_gizmo::Geometry::Linear(mut ends)) = self.array_panel.gizmo_geometry() {
+                    for delta in [-45.0, 70.0] {
+                        ends.end[1] += delta;
+                        self.array_panel.set_gizmo_geometry(&mut self.s, crate::array_gizmo::Geometry::Linear(ends), None);
+                    }
+                    self.invoke("edit.undo");
+                }
+                self.script_keys([(Key::E, Modifiers::ALT)]);
+            }
+            Some("array-quit") if self.shot.is_some() => {
+                crate::array_panel::screenshot(self, "array-transform");
+                crate::tabs::quit(self);
+            }
+            Some(which) if self.shot.is_some()
+                && (which.starts_with("array-radial-open:") || matches!(which, "array-transform" | "array-transform-radial"
+                    | "array-easing-global" | "array-easing-segment" | "array-easing-segment-middle" | "array-easing-segment-end"
+                    | "array-colour-tint" | "array-colour-brightness" | "array-colour-advanced" | "array-blur" | "array-blur-spiral" | "array-blur-circle"
+                    | "array-shadow-glow" | "array-glow-shadow" | "array-bevel" | "array-gradient-glow" | "array-gradient-bevel" | "array-adjust-color")) => {
+                crate::array_panel::screenshot(self, which);
+            }
             Some(which @ ("gradient" | "gradientbucket")) => {
                 // The gradient tools (ADR 0074): a reflecting linear gradient turned on a panel,
                 // and an oval with a stretched radial gradient and its focal point off centre,
@@ -3724,12 +3778,19 @@ impl App {
 
     /// Any modal (prompt, confirmation, close guard) is open: global shortcuts pause.
     pub fn modal_open(&self) -> bool {
+        self.array_quit_pending || self.array_panel.timeline_modal_open() || self.document_modal_open()
+    }
+
+    pub(crate) fn document_modal_open(&self) -> bool {
         self.prompt.is_some() || self.convert.is_some() || self.new_symbol.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.video_import.is_some()
     }
 
     /// The single entry point for user-initiated commands: asks first when the engine says the
     /// command needs confirmation (ADR 0004), otherwise runs it.
     pub fn request(&mut self, id: &str, mut params: Value) {
+        if crate::array_panel::blocked_command(self, id) {
+            return;
+        }
         // A saved command from a file goes into the user's commands folder (ADR 0097).
         if id == "macro.import"
             && params.get("folder").is_none()
@@ -3772,6 +3833,9 @@ impl App {
 
     /// [`App::perform`] on the document being edited, whatever the command.
     pub(crate) fn perform_here(&mut self, id: &str, params: Value) -> Option<Value> {
+        if crate::array_panel::blocked_command(self, id) {
+            return None;
+        }
         if id == "file.publish" {
             // File › Publish runs in the background, with its own progress view (ADR 0060).
             crate::publish_panel::start(self, &params);
@@ -4080,6 +4144,9 @@ impl App {
     /// Invokes a command from a menu, shortcut, palette or context menu, asking for a path or
     /// name first when it needs one.
     pub fn invoke(&mut self, id: &'static str) {
+        if crate::array_panel::blocked_command(self, id) {
+            return;
+        }
         // Ctrl+X/C/V act on frames when the timeline was used last and has frames to act on
         // (Animate's Ctrl+Alt+X/C/V work anywhere).
         let id: &'static str = match id {
@@ -4311,8 +4378,8 @@ impl App {
             "file.export_lottie" => Some((tr_noop!("Export Lottie animation (JSON, for web and apps)"), "path", "animation.json".to_string())),
             "file.export_html" => Some((tr_noop!("Export HTML canvas (one web page)"), "path", "movie.html".to_string())),
             "file.export_audio" => Some((tr_noop!("Export audio (the movie's soundtrack as a WAV)"), "path", "soundtrack.wav".to_string())),
-            "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG or JPEG image)"), "path", "sound.wav".to_string())),
-            "file.import" => Some((tr_noop!("Import to stage (SVG, PNG or JPEG; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),
+            "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG, JPEG, BMP, WebP or GIF image)"), "path", "sound.wav".to_string())),
+            "file.import" => Some((tr_noop!("Import to stage (SVG, PNG, JPEG, BMP, WebP, GIF or PSD; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),
             // A video, read by the ffmpeg on this computer (ADR 0116); or another file for the
             // active layer's reference video.
             "file.import_video" => Some((tr_noop!("Import video (frames in the document, or a reference layer for tracing)"), "path", "video.mp4".to_string())),
@@ -4466,6 +4533,9 @@ impl App {
     }
 
     pub fn toggle_play(&mut self) {
+        if crate::array_panel::blocked(self) {
+            return;
+        }
         self.playing = !self.playing;
         self.play_acc = 0.0;
         if self.playing && self.s.frame + 1 >= self.s.frame_count() {
@@ -4638,7 +4708,7 @@ impl App {
         }
         if quit {
             // Goes through the close guard, so unsaved work is never lost.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::tabs::quit(self);
         }
         if palette {
             self.palette = if self.palette.is_some() { None } else { Some(dialogs::Palette::default()) };
@@ -4667,6 +4737,15 @@ impl App {
         if keys == crate::a11y::Keyboard::Text || self.palette.is_some() {
             return;
         }
+        // Array's controls keep the arrows and Delete. Only its local history can run here.
+        if self.s.array_preview_active() {
+            if !crate::array_panel::history_shortcut(self, ctx)
+                && ctx.input_mut(|i| self.shortcuts.iter().any(|(m, k, _)| m.any() && i.consume_key(*m, *k)))
+            {
+                crate::array_panel::blocked(self);
+            }
+            return;
+        }
         // The Test Movie window's movie has the keyboard (ADR 0052): its keys are the
         // movie's; only shortcuts with Ctrl (⌘) or Alt reach the app (Restart is Ctrl+Enter).
         if self.test_movie.is_some() && crate::test_movie::has_keys(ctx) {
@@ -4689,6 +4768,7 @@ impl App {
             return;
         }
         let control = keys == crate::a11y::Keyboard::Control;
+        let stop_has_focus = control && crate::colour_panel::stop_has_focus(ctx);
         if !control {
             crate::motion_path::consume_keys(self, ctx);
             pathtools::consume_keys(self, ctx);
@@ -4709,6 +4789,9 @@ impl App {
         let (mut frame_step, mut layer_step, mut layer_extend) = (0i64, 0i64, 0i64);
         ctx.input_mut(|i| {
             for (m, k, id) in &self.shortcuts {
+                if stop_has_focus && !m.any() && matches!(k, Key::Delete | Key::Backspace) {
+                    continue;
+                }
                 if i.consume_key(*m, *k) {
                     fire.push(id);
                 }
@@ -5169,6 +5252,12 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Shows `p` on the stage while the pointer rests on its swatch (#436): set each frame by
+    /// the picker it is in, dropped the first frame nobody sets it. Never an edit.
+    pub(crate) fn preview_paint(&mut self, p: anicraft_engine::paint_preview::PaintPreview) {
+        self.paint_preview_next = Some(p);
+    }
+
     /// The file dialog's answer, once given, runs its command (through `request`: it may ask first).
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_file_dialog(&mut self) {
@@ -5196,6 +5285,12 @@ impl App {
     /// One frame of the whole interface. Needs no window, so tests run it headless.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // The swatch the pointer rested on last frame, or none: the stage shows it (#436).
+        let preview = self.paint_preview_next.take();
+        if self.s.paint_preview != preview {
+            self.s.paint_preview = preview;
+            ctx.request_repaint();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let safe = crate::updates::safe_to_install(self);
@@ -5229,8 +5324,10 @@ impl App {
                 platform::push_request(r);
                 continue;
             }
-            self.system_request(&ctx, r);
+            self.system_request(r);
         }
+        let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
+        let close_guarded = native_close && self.guard_native_close(&ctx);
         if self.glyph_check {
             // Fonts installed last frame are live now: can they draw the macOS key symbols?
             let ok = ctx.fonts_mut(|f| f.has_glyphs(&theme::font(theme::Type::Key), "⌘⇧⌥"));
@@ -5239,6 +5336,7 @@ impl App {
         }
         self.view.sync_display_scale(ctx.pixels_per_point());
         self.press_scripted_key(&ctx);
+        crate::array_panel::escape(self, &ctx);
         // The colour pickers show the document's swatches (ADR 0078).
         crate::swatches_panel::publish_to_pickers(&ctx, self);
         self.handle_shortcuts(&ctx);
@@ -5289,6 +5387,25 @@ impl App {
             self.workspace(ui);
         }
         self.windows(&ctx);
+        crate::array_panel::finish_frame(self, &ctx);
+        // A native close on a clean document can become a guarded close after this pass's edits.
+        if native_close && !close_guarded && !self.allow_close {
+            crate::ink::flush(self);
+            self.guard_native_close(&ctx);
+        }
+        if self.tabs.quitting() {
+            // Take the dirty-tab snapshot only after the pass's document edits.
+            crate::tabs::tick(self, &ctx);
+        }
+    }
+
+    fn guard_native_close(&mut self, ctx: &egui::Context) -> bool {
+        if self.s.array_preview_active() || self.tabs.closing.is_some() || crate::tabs::any_dirty(self) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            crate::tabs::quit(self);
+            return true;
+        }
+        false
     }
 
     /// The editor's panels (ADR 0075): the edit bar and status bar, then the tools, the docks
@@ -5299,7 +5416,13 @@ impl App {
         egui::Panel::top("document_tabs").exact_size(crate::tabs::BAR_HEIGHT).frame(egui::Frame::NONE.fill(T.chrome)).show(ui, |ui| crate::tabs::bar(self, ui));
         // A tab opened here may last have been shown on a display with a different scale.
         self.view.sync_display_scale(ui.ctx().pixels_per_point());
-        egui::Panel::top("edit_bar").exact_size(theme::TARGET + 8.0).frame(bar(T.panel)).show(ui, |ui| panels::edit_bar(self, ui));
+        egui::Panel::top("edit_bar").exact_size(theme::TARGET + 8.0).frame(bar(T.panel)).show(ui, |ui| {
+            if self.s.array_preview_active() {
+                crate::array_panel::edit_bar(self, ui);
+            } else {
+                panels::edit_bar(self, ui);
+            }
+        });
         egui::Panel::bottom("status_bar").exact_size(28.0).frame(bar(T.chrome)).show(ui, |ui| panels::status_bar(self, ui));
         crate::dock_ui::workspace(self, ui);
     }
@@ -5338,20 +5461,15 @@ impl App {
         // Everything is painted: text no interface font could draw gets a fallback (#482).
         crate::font_fallback::tick(self, &ctx);
 
-        // Never lose work on close: intercept it while any open document has unsaved changes,
-        // and ask once for all of them (ADR 0004, ADR 0112).
-        if !self.allow_close && ctx.input(|i| i.viewport().close_requested()) && self.shot.is_none() && crate::tabs::any_dirty(self) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            crate::tabs::quit(self);
+        if !self.tabs.quitting() {
+            crate::tabs::tick(self, &ctx);
         }
-        // Closing tabs, or the window: the next step once a question is answered or a save done.
-        crate::tabs::tick(self, &ctx);
         self.files_window(&ctx);
 
         // Close a coalesced edit (property drags) once nothing is being dragged or typed.
-        // (A plug-in dialog and Convert Audio to Keyframes keep their preview gesture open
-        // until OK or Cancel.)
-        if self.s.in_gesture() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
+        // Array, plug-ins and Convert Audio to Keyframes keep their preview open until an
+        // explicit exit.
+        if self.s.in_gesture() && !self.s.array_preview_active() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
             self.s.end_gesture();
         }
 
