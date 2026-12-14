@@ -34,7 +34,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Workspace and panels | 24 | 5 | 3 | 2 |
 | Tools | 22 | 8 | 3 | 1 |
 | Drawing model | 19 | 3 | 1 | 0 |
-| Colour | 8 | 1 | 2 | 2 |
+| Colour | 9 | 1 | 1 | 2 |
 | Text | 9 | 4 | 5 | 2 |
 | Symbols and Library | 15 | 3 | 2 | 0 |
 | Timeline | 20 | 3 | 4 | 0 |
@@ -47,17 +47,17 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Video | 2 | 2 | 2 | 2 |
 | Interactivity and scripting | 6 | 4 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
-| Import formats | 6 | 3 | 6 | 2 |
+| Import formats | 7 | 4 | 5 | 2 |
 | Assets and sharing | 4 | 1 | 2 | 4 |
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **215** | **56** | **50** | **27** |
+| **All** | **217** | **57** | **48** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 17 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 331 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 18 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 330 unknown.**
 The **Headless** column at the end of each table says whether `anicraft-cli` and its MCP server (`anicraft-cli mcp`) can do the feature without the desktop window. An empty cell is `unknown`, the starting value. A row can be `yes` only when it cites a command id from the registry the CLI and the MCP server load (see the [command reference](guide/reference/commands.md)); the first rows are marked (a few more already cite ids, such as `align.match_width`, and can be checked next), and `yes` is never written without one. A checked row that isn't reachable says `no (<reach>)` or `partial (<reach>)`, where the reach is `window` (needs the desktop window, a dialog or the pointer), `os` (needs an OS or online service the engine doesn't wrap) or `engine-gap` (could be a command, isn't one yet). A `partial` row's notes also say which part a headless client can do. Update the counts here when you mark rows.
 
 ## Workspace and panels
@@ -172,7 +172,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 |---|---|---|---|
 | Stroke and fill colours, swap, black and white, none | **done** | |
 | Colour picker: swatches, mixer, hex, alpha | **done** | [#432](https://github.com/storytold/anicraft/issues/432) to [#437](https://github.com/storytold/anicraft/issues/437); a selected solid fill also has a Fill alpha row directly in Properties ([#645](https://github.com/storytold/anicraft/issues/645)). |
-| Live preview on the artwork while pointing at a swatch | **missing** | P-025 ([#436](https://github.com/storytold/anicraft/issues/436)). |
+| Live preview on the artwork while pointing at a swatch | **done** | [#436](https://github.com/storytold/anicraft/issues/436). The picker's swatch under the pointer shows on the selected shapes' fills or strokes (from Properties or the Colour panel) or on the stage colour, until the pointer leaves; only the stage's picture changes, never the document or undo. A gradient or bitmap fill is not previewed (a solid swatch doesn't replace it in the picker either). | no (window) |
 | Solid, linear and radial fills; overflow modes; linear RGB; focal point | **done** | [ADR 0074](adr/0074-gradient-editor-gradient-transform-and-lock-fill.md). |
 | Bitmap fills | **done** | |
 | Gradient and bitmap strokes | **missing** | Proposed in [ADR 0080](adr/0080-drawing-parity-leftovers.md) (P-032). |
@@ -446,7 +446,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | SWF artwork | **missing** | Needs a clean-room and licence decision first (P-048; [#172](https://github.com/storytold/anicraft/issues/172)). |
 | SVG | **done** | [ADR 0021](adr/0021-svg-clips-masks-text.md). Missing: matching the stage to the SVG ([#155](https://github.com/storytold/anicraft/issues/155), P-038). |
 | PNG, JPEG | **done** | |
-| GIF (animated, as frames), BMP, WebP, TIFF | **missing**? | PNG and JPEG are read; no reader for the others was found (P-037). |
+| GIF (animated, as frames), BMP, WebP, TIFF | **partial** | BMP, WebP and GIF import as still bitmaps (first frame only for animated GIF and WebP; animated GIF frames also import through `file.import_video` via ffmpeg). Missing: native animated GIF/WebP frame import and TIFF (P-037). |
 | Image sequences as frames | **partial**? | Files dropped together are routed by type ([ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md)); numbered files becoming successive keyframes was not verified (P-037). |
 | Illustrator files, with layers | **won't do** as such | A proprietary format. SVG and the vector clipboard (P-038) are the route. |
 | Photoshop files, with layers | **missing** | The layer format is documented publicly; a candidate through craft-libs (P-038). |
@@ -457,6 +457,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Colour palettes: `.gpl`, our JSON | **done** | |
 | Colour palettes: Adobe formats | **won't do** | Proprietary. |
 | Data tables: CSV, TSV, JSON | **ours** | [ADR 0118](adr/0118-data-tables-that-drive-animation.md). |
+| Lottie and dotLottie animations | **ours** | [ADR 0146](adr/0146-opening-lottie-animations-and-what-rive-needs.md); [opening Lottie animations](guide/opening-animate-files.md#lottie-animations). Shape layers, solids and precompositions as layers and symbols; layer movement as motion tweens with their eases and holds. Missing (each named in the report): animated paths, mattes, images, text, trim paths and the other modifiers, parenting as parent layers (P-062). Rive is held (P-063). | yes: `file.open` |
 
 ## Assets and sharing
 
