@@ -851,6 +851,8 @@ fn panic_hunt(only: &str) {
         json!({"id": 3, "profile": [[0, 1e30, -5], ["x"], [0.5, 16, 16]], "index": u64::MAX, "t": -0.5, "left": 1e9, "width": f64::MAX}),
         json!({"id": 3, "profile": "taper_both", "index": 0, "t": 1, "x": 1e30, "y": -1e30, "left": 0, "right": 16}),
         json!({"profile": (0..500).map(|i| json!([f64::from(i) / 500.0, 2, 2])).collect::<Vec<_>>()}),
+        json!({"mode": "grid", "rows": 0, "columns": u64::MAX, "spacing_x": -1e38, "flip_on_reverse": "yes"}),
+        json!({"mode": "grid", "rows": 3, "columns": 2, "spacing_x": -50, "spacing_y": -25}),
         // Brush presets, curves and the Paint Brush (ADR 0068): junk, extremes, both modes.
         json!({"points": [[0, 0, 0.5], [300, 40, 1], [600, 0, 0]], "preset": "chalk", "as_stroke": true, "curve": [[0, 1], [0.5, 0], [1, 1]], "taper_start": 50, "taper_end": 50}),
         json!({"points": [[0, 0], [1e5, 1e5]], "preset": "dotted", "spacing": 5, "jitter": 50, "size": 2000, "name": "x", "to": "y"}),
@@ -2624,6 +2626,39 @@ fn images_import_as_bitmaps_render_save_and_export() {
     // Anything else is refused cleanly.
     std::fs::write(dir.join("fake.png"), b"not an image").unwrap();
     assert!(s.execute("file.import", &json!({"path": dir.join("fake.png").display().to_string()})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bmp_webp_and_gif_import_to_stage_and_library() {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let dir = std::env::temp_dir().join(format!("anicraft-bmp-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let bmp_path = dir.join("sprite.bmp");
+    std::fs::write(&bmp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap()).unwrap();
+    let webp_path = dir.join("sprite.webp");
+    std::fs::write(&webp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::WebP, &EncodeOptions::default()).unwrap()).unwrap();
+    let gif_path = dir.join("sprite.gif");
+    std::fs::write(&gif_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let v = run(&mut s, "file.import", json!({"path": bmp_path.display().to_string(), "x": 10, "y": 20}));
+    assert_eq!((v["width"].as_f64(), v["height"].as_f64()), (Some(2.0), Some(2.0)));
+    assert_eq!(s.doc.bitmaps.len(), 1);
+    assert!(s.doc.bitmaps[0].png.starts_with(b"\x89PNG"));
+    assert_eq!(s.doc.bitmaps[0].pixels().unwrap().rgba, rgba);
+
+    let v = run(&mut s, "file.import_to_library", json!({"path": webp_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    let v = run(&mut s, "file.import_to_library", json!({"path": gif_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(s.doc.bitmaps.len(), 3);
+
+    let v = run(&mut s, "file.drop", json!({"path": bmp_path.display().to_string(), "to": "stage", "x": 50, "y": 40}));
+    assert_eq!(v["elements"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(s.doc.bitmaps.len(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -71,9 +71,9 @@ the changelog.
 | P-020 | Modify › Shape and the primitives, what is left: handles on the stage for a primitive's corner radius and angles, and primitives read from Animate files; a live preview in the Advanced Smooth and Advanced Straighten dialogs; Distort's and Envelope's handles from the keyboard. Done: Smooth, Straighten and Optimize Curves ([#510](https://github.com/storytold/anicraft/issues/510)); Advanced Smooth and Advanced Straighten, Distort, and the Rectangle Primitive and Oval Primitive tools with their options in Properties ([#555](https://github.com/storytold/anicraft/issues/555), [#638](https://github.com/storytold/anicraft/issues/638), [ADR 0142](adr/0142-distort-primitives-and-the-magic-wand.md)) | Drawing model | S | | geom |
 | P-021 | Timeline and symbol commands that are missing. Done ([ADR 0140](adr/0140-timeline-and-symbol-commands-and-a-sound-s-in-and-out-points.md)): Reverse Frames ([#527](https://github.com/storytold/anicraft/issues/527): the chosen frames play backwards, not the reference app's result), Distribute to Keyframes, convert a tween to frame-by-frame, a symbol to layers and back ([#517](https://github.com/storytold/anicraft/issues/517)). Left: Distribute to Layers for raw shapes, copy and paste layers, comment and anchor labels, a loop range; a name and type window for Convert Layers to Symbol, and armatures inside a symbol broken apart to layers | Timeline, symbols | M (splits into S) | | timeline |
 | P-022 | **Done** ([ADR 0140](adr/0140-timeline-and-symbol-commands-and-a-sound-s-in-and-out-points.md)). A sound's in and out points: trim handles in Edit Envelope, Split Audio ([#502](https://github.com/storytold/anicraft/issues/502)), read from Animate files (XFL and the legacy format), played by every export. Left: Split Audio on Event sounds (the reference app's is Stream only too), and whether an Animate file's envelope times count from the in point (no file in the corpus has both) | Sound | M | | audio |
-| P-023 | Motion tweens from Animate files come in as motion tweens, with curves, eases and paths ([#659](https://github.com/storytold/anicraft/issues/659)) | Import, tweens | L | | xfl |
+| P-023 | Motion tweens from Animate files come in as motion tweens, with curves, eases and paths ([#659](https://github.com/storytold/anicraft/issues/659)) | Import, tweens | L | the first files in [anicraft-corpus](https://github.com/storytold/anicraft-corpus) (its generator's motion tween cases, run in Animate by the team) | xfl |
 | P-024 | Tools panel: tools grouped under one button with a flyout, a panel that reflows as it widens ([#198](https://github.com/storytold/anicraft/issues/198)), tool keys as the reference app's ([#246](https://github.com/storytold/anicraft/issues/246), [#168](https://github.com/storytold/anicraft/issues/168)) | Workspace | M | | shell |
-| P-025 | Colour: live preview on the artwork while pointing at a swatch ([#436](https://github.com/storytold/anicraft/issues/436)), swatches whose uses follow a change | Colour | S, M | | shell |
+| P-025 | Colour, what is left: swatches whose uses follow a change (the live preview on the artwork while pointing at a swatch is done, [#436](https://github.com/storytold/anicraft/issues/436)) | Colour | M | | shell |
 | P-027 | Effects on a layer and on a keyframe, what is left ([ADR 0141](adr/0141-effects-on-a-layer-and-a-keyframe-and-the-frame-picker.md) did the model, evaluation, commands, Properties, Layer Properties for several layers and every export): reading them from Animate files, which needs a corpus file that has them (none does); a mark on the timeline for a layer or span with effects; a folder's effects on the layers in it; a keyframe's effects as curves in the Motion Editor ([#464](https://github.com/storytold/anicraft/issues/464), [#60](https://github.com/storytold/anicraft/issues/60)) | Layers, filters | M | | doc |
 | P-028 | The Brush feels right: raw pressure-sensitive ink (outside PR [#336](https://github.com/storytold/anicraft/issues/336), [#287](https://github.com/storytold/anicraft/issues/287)); art and pattern brushes, and a brush with a stabiliser ([#631](https://github.com/storytold/anicraft/issues/631)), later | Tools | M | P-003 | stage |
 | P-029 | Stage view: turn the view (the Rotation tool), spring-loaded zoom, Time Scrub (from outside PR [#394](https://github.com/storytold/anicraft/issues/394)) | Workspace, tools | S each | [#394](https://github.com/storytold/anicraft/issues/394) split | stage |
@@ -95,7 +95,7 @@ the changelog.
 | P-040 | The Library across documents: another open document's Library, author-time shared items, Swap Bitmap for every use, linkage and compression on bitmaps and sounds, edit a bitmap outside; a panel of the artist's saved assets across documents with search and a preview ([#526](https://github.com/storytold/anicraft/issues/526): the reference app's stock assets are a service, a "won't do" in `parity.md`) | Symbols | M | | shell |
 | P-041 | Motion you can reuse: motion presets, copy and paste motion, Sync and Snap on classic tweens, an ease library shared between documents | Tweens | M | | timeline |
 | P-042 | Rigging: bones on a warp mesh and bone types ([#444](https://github.com/storytold/anicraft/issues/444), [#213](https://github.com/storytold/anicraft/issues/213)), a mesh that follows the outline, rigs put onto other artwork, runtime armatures, squash and stretch ([#503](https://github.com/storytold/anicraft/issues/503)) | Bones | L, ADR | | doc |
-| P-043 | The long tail of Animate files: armatures, camera and depth, parenting, frame comments, by observing files we author ourselves where no public description exists | Import | L | P-023 | xfl |
+| P-043 | The long tail of Animate files: armatures, camera and depth, parenting, frame comments, from files we make in Animate with a committed script ([anicraft-corpus](https://github.com/storytold/anicraft-corpus): a case per feature) where no public description exists | Import | L | P-023 | xfl |
 
 ### Later: the long tail and things that need a decision
 
@@ -116,6 +116,8 @@ the changelog.
 | P-059 | AniCraft on Android tablets ([#677](https://github.com/storytold/anicraft/issues/677)) | Preferences, platforms | L, ADR | a product decision for the person: touch and pen input, a store, a build we can test | platform |
 | P-060 | Effects built from nodes, beyond the filters ([#605](https://github.com/storytold/anicraft/issues/605)): the reference app has none, so this is beyond parity; plug-in filters (P-051) come first | (beyond parity) | L, ADR | a product decision | render |
 | P-061 | Arrays of a symbol along a line, a grid, a circle or a spiral, and turning one into timeline animation (outside PR [#660](https://github.com/storytold/anicraft/issues/660)) | (beyond parity) | L, ADR | a product decision; its changes to stage tiles, the GPU renderer and motion tweens split out and measured | shell |
+| P-062 | Opening Lottie and dotLottie animations as editable layers, symbols, motion tweens with their eases, shape tweens and parent layers, through craft-libs' `craft-lottie`; what has no equivalent (trim paths, repeaters, expressions) baked per frame and reported ([ADR 0146](adr/0146-opening-lottie-animations-and-what-rive-needs.md); stages 1 and 2 done: shapes, symbols and motion tweens with eases; a user request) | (beyond parity) | L, ADR | | lottie |
+| P-063 | Opening Rive files ([ADR 0146](adr/0146-opening-lottie-animations-and-what-rive-needs.md)): held | (beyond parity) | L, ADR | a bounded `.riv` reader in craft-libs first (AGENTS.md rule 9), and a product decision on what a state machine becomes | lottie |
 
 ### Team
 
@@ -395,6 +397,44 @@ Streaming WAV headers and PCM sample blocks now delegate to `craft_audio::wav_st
 AniCraft retains mixing, frame-range limits, temporary-file cleanup and VFS writes.
 This integration depends on craft-libs #1962 and still requires hosted parity validation.
 
+The experimental [Array panel](array-panel-design.md) previews Linear, Grid, and Radial arrays of
+one symbol instance, with a neutral track for Transform and Colour Effect stops. Array mode stays active
+when its dock tab is hidden or closed. Spatial Array commits the preview in one undo step and
+resets the next Array to defaults at its source symbol. Linear Arrays can also commit one
+Symbol instance to native Classic Tween or Hold Keyframes, beginning at the playhead.
+Circle Arrays can commit one native Motion Tween with an editable Bézier path, eased path timing, and animated property stops.
+Spiral Arrays can commit one editable Motion Tween with multiple signed turns and eased angular timing.
+Arbitrary Path conversion remains planned. Cancel, Escape and None retain the unfinished
+configuration while the original instance stays selected. Spatial Array can give each
+instance its own Symbol definition and timeline in the same undo step. The selected-stop card has draggable
+scales and multi-turn rotation in Transform, and Alpha, Brightness, Tint and Advanced channels
+in Colour Effect. The default stops start with the source instance's values. An inserted stop
+copies the prior stop's entire snapshot, including its outbound ease.
+Radial Arrays offer Circle and Spiral buttons. Grid Arrays have a rectangular gizmo, linked or
+independent row and column counts and spacing, and optional artwork mirroring when an axis
+reverses. Grid Property Distribution samples stops across columns, down rows, or in row-major
+order. Stagger supports independent signed row and column offsets with repeating or accumulating placement. Filter cards start collapsed in each Array session.
+Filter stops support all seven families, including signed Adjust Color values. Both gradient filters
+interpolate corresponding ramp positions with a fixed source stop count, order, and transparent pin.
+Quality, Type, and switches hold at the authored stops. Copies preserve the source filter stack and
+on/off states.
+An active Array session has its own undo and redo for geometry and stop edits, coalesced by gesture.
+The Easing section offers global and independent outbound presets for distribution, transform,
+colour and continuous filter parameters. Quit resolves an active Array before asking about unsaved documents.
+Linear arrays have draggable Start and End circles and a movable connecting line. Coordinates,
+direction, length and spacing are editable in the panel. All modes display white instance markers with
+the handles toggle on. Dim Stage foregrounds the preview over dimmed artwork. Geometry-only
+Linear edits reuse the instances and eligible stage tiles. Auto can reposition warmed Blur images
+during eligible Linear stage drags, then draws exact tiles when the pointer pauses or is released.
+Radial distribution supports an explicit
+Closed Loop and open arcs with a signed sweep, spiral offset and two-axis centre drift. Its stage
+controller has Centre, Start, End and Drift handles, a draggable drift bar and a curved guide.
+
+**Future session recovery.** Recovery copies can restore unsaved committed edits after a graphics
+failure. An active Array draft and its session Undo/Redo history are lost. Restore the draft and
+both history branches with the original source in the recovered document. See
+[Array graphics recovery](array-panel-design.md#graphics-backend-restart).
+
 | Dimension | Status |
 |---|---|
 | Architecture | M0 skeleton in place: geom → doc → render → engine → cli → shell, layering enforced by `cargo test` (`src/architecture_tests.rs`: lower layers only, no UI crates below the shell, and the AGENTS.md map must match). |
@@ -431,7 +471,8 @@ each a candidate with its design:
   the swatch under the pointer. Showing it on the selection or the stage must not touch the
   document or undo: a session-level *preview override* (which paint of which elements, or the
   stage colour) applied where the display list is built, set by the picker each frame and
-  dropped when the pointer leaves; a click commits through the usual command.
+  dropped when the pointer leaves; a click commits through the usual command. Built this way
+  (`engine::paint_preview`).
 
 * **Squash and stretch for bones (#503, P-042).** A per-bone option: when IK or a pose changes a
   bone's length, scale what it carries along the bone and by the inverse across it (area kept),
