@@ -114,7 +114,9 @@ impl Found {
             Some(5) => self.texts = true,
             _ => {}
         }
-        self.masks |= listed("masksProperties");
+        // A mask the writer draws as a path is `masksProperties`; a soft one (alpha or luminance) is a
+        // track matte: a `td` layer over the `tt` layer it mattes.
+        self.masks |= listed("masksProperties") || flag("td") || flag("tt");
         self.effects |= listed("ef");
         self.three_d |= flag("ddd");
         self.auto_orient |= flag("ao");

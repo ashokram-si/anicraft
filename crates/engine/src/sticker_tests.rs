@@ -100,13 +100,20 @@ fn a_movie_that_breaks_the_rules_is_refused_with_each_one_and_nothing_written() 
     let mut s = Session::default();
     s.doc.stage = anicraft_doc::Stage { width: 512, height: 512, fps: 60.0, ..s.doc.stage };
     run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 200, "h": 200, "fill": "#3366ff"}));
-    run(&mut s, "layer.new", json!({"name": "Mask"}));
+    let mask = run(&mut s, "layer.new", json!({"name": "Mask"}))["layer"].clone();
     run(&mut s, "draw.ellipse", json!({"x": 50, "y": 50, "w": 40, "h": 40}));
     run(&mut s, "layer.toggle_mask", json!({}));
     let masked = dir.join("masked.tgs");
     let e = s.execute("file.export_lottie", &json!({"path": masked.display().to_string()})).unwrap_err().to_string();
     assert!(e.contains("a mask"), "{e}");
     assert!(!masked.exists());
+    // A soft mask is written as a track matte, not a mask path: refused all the same.
+    for mode in ["alpha", "luminance"] {
+        run(&mut s, "layer.set_mask", json!({"layer": mask, "mask": mode}));
+        let e = s.execute("file.export_lottie", &json!({"path": masked.display().to_string()})).unwrap_err().to_string();
+        assert!(e.contains("a mask"), "{mode}: {e}");
+        assert!(!masked.exists());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -127,6 +134,9 @@ fn the_content_check_names_each_thing_a_sticker_cant_hold() {
             layer(json!({"ty": 1, "nm": "Backdrop"})),
             layer(json!({"ty": 5})),
             layer(json!({"masksProperties": [{"mode": "a"}]})),
+            // A soft mask: the matte layer over the layer it mattes.
+            layer(json!({"td": 1})),
+            layer(json!({"tt": 3})),
             layer(json!({"ef": [{"ty": 5}]})),
             layer(json!({"ddd": 1, "ao": 1, "sr": 2, "tm": {"a": 0, "k": 0}})),
             layer(json!({"ks": {"o": {"a": 0, "k": 100, "x": "value * 2"}}})),
