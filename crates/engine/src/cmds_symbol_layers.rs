@@ -111,6 +111,9 @@ fn break_apart_to_layers(s: &mut Session, _: &Value) -> Result<Value> {
     made.push(Arc::new(head));
     for l in copy.layers {
         let mut l = Arc::unwrap_or_clone(l);
+        // Layer parenting inside the symbol isn't carried over yet (#928): every object is
+        // placed by the instance, so a kept link would place a follower twice.
+        l.rig_parent = None;
         l.parent = l.parent.or(Some(folder));
         for k in &mut l.keyframes {
             let k = Arc::make_mut(k);
