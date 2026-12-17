@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **JPEG image and JPEG sequence** (#925, backlog P-036). **File › Export › Export Frame as
+  JPEG…** and **Export JPEG Sequence…** (`file.export_jpeg`, `file.export_jpeg_sequence`, and
+  `export --format jpeg` or `jpeg-sequence` in the CLI) write frames as smaller files, with a
+  **Quality** from 1 to 100 (90 by default). JPEG has no transparency, so the stage colour is
+  always behind the artwork. Both are also in Publish Settings.
+
 * **Tool flyouts** (#887, backlog P-024). Click a grouped button to use its displayed tool,
   or hold and drag to choose another. The corner triangle, right-click, and keyboard also
   open the choices. Each group remembers its last-used tool across restarts, including

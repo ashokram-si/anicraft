@@ -12,8 +12,10 @@ On a Mac, read **⌘** wherever this chapter says **Ctrl** (so **Ctrl+Shift+F12*
 | Format | File › Export item | Good for |
 |---|---|---|
 | PNG image | **Export Frame as PNG…** | A still of the current frame |
+| JPEG image | **Export Frame as JPEG…** | A still of the current frame as a smaller file, without transparency |
 | SVG image | **Export Frame as SVG…** | A still of the current frame as a vector drawing |
 | PNG sequence | **Export PNG Sequence…** | One PNG per frame, for compositing and editing tools |
+| JPEG sequence | **Export JPEG Sequence…** | One JPEG per frame (`frame_00001.jpg`, …), smaller than PNG, without transparency |
 | SVG sequence | **Export SVG Sequence…** | One SVG per frame (`frame_00001.svg`, …), for programs that read vector frames |
 | Animated GIF | **Export Animated GIF…** | Short loops anywhere; 256 colours |
 | Animated PNG | **Export Animated PNG…** | Full colour and real transparency, for the web and chat apps |
@@ -40,8 +42,8 @@ current frame for PNG and SVG stills. To choose frames, scale, looping or a back
 **Publish Settings** (below): you can turn on just the one format you need.
 
 If the file is already there, AniCraft asks before replacing it. A sprite sheet asks if either
-the PNG or its frame map is there, and a PNG or SVG sequence asks if the folder already holds
-exported frames of its kind.
+the PNG or its frame map is there, and a PNG, JPEG or SVG sequence asks if the folder already
+holds exported frames of its kind.
 
 ## Notes on each format
 
@@ -51,6 +53,10 @@ exported frames of its kind.
   **Stage colour as background** in Publish Settings (or pass `background: false`) for real
   transparency where the stage has nothing. Both can be scaled up to 800 %. The sequence writes
   `frame_00001.png` and on into its folder.
+* **JPEG image** and **JPEG sequence** are the same frames as smaller files. JPEG has no
+  transparency, so the stage colour is always behind the artwork. **Quality** goes from 1 to
+  100 (90 unless you change it): higher keeps more detail in a larger file. The sequence writes
+  `frame_00001.jpg` and on into its folder.
 * **SVG image** writes one frame as a standalone vector drawing that matches the stage: shapes,
   strokes, gradients, masks (as clip paths), filters (as SVG filters) and blend modes. Bitmaps
   are embedded.
@@ -158,6 +164,8 @@ work. Your choices are saved in the document, and every change can be undone.
 | Sprite sheet | Frames, Scale, Columns, Padding, Stage colour as background |
 | PNG sequence | Frames, Scale, Stage colour as background |
 | PNG image | Frame (or **Playhead**), Scale, Stage colour as background |
+| JPEG sequence | Frames, Scale, Quality |
+| JPEG image | Frame (or **Playhead**), Scale, Quality |
 | SVG image | Frame (or **Playhead**) |
 | Audio | Frames, Sample rate, Bit depth |
 
@@ -169,7 +177,7 @@ count through the whole movie, scene after scene.
 Output names are relative to the folder your document is saved in, and `{name}` stands for the
 document's name. The defaults are `{name}.html`, `{name}.gif`, `{name}_animated.png`,
 `{name}.webp`, `{name}.webm`, `{name}.json`, `{name}_sheet.png`, `{name}_frames` (a folder),
-`{name}.png`, `{name}.svg` and `{name}.wav`. **Default** puts a format's usual name back.
+`{name}.png`, `{name}_jpeg_frames` (a folder), `{name}.jpg`, `{name}.svg` and `{name}.wav`. **Default** puts a format's usual name back.
 
 * You can put outputs in folders below the document's, for example `web/{name}.html`.
 * A name can't point outside the document's folder, and two formats can't write the same file.

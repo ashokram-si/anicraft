@@ -52,8 +52,8 @@ pub(crate) enum Command {
     Webp(MotionArgs),
     /// Export in any format: a built-in one or an exporter plug-in
     ///
-    /// The built-in formats are gif, apng, webp, lottie, html, video, svg, png, png-sequence,
-    /// svg-sequence and sprite-sheet; exporter plug-ins are named by id and need --plugins.
+    /// The built-in formats are gif, apng, webp, lottie, html, video, svg, png, jpeg,
+    /// png-sequence, jpeg-sequence, svg-sequence and sprite-sheet; exporter plug-ins are named by id and need --plugins.
     /// `formats` lists them all. --options are the plug-in's options, or a built-in's extra
     /// params, as a JSON object.
     #[command(after_help = format!("{DOCUMENT_NOTE}\n{FRAMES_NOTE}"))]
@@ -261,7 +261,7 @@ pub(crate) struct ExportArgs {
     /// Last frame, counting from 1
     #[arg(long, value_name = "N", value_parser = frame_number, conflicts_with = "frame")]
     pub(crate) to: Option<u32>,
-    /// The frame of png and svg, counting from 1
+    /// The frame of png, jpeg and svg, counting from 1
     #[arg(long, value_name = "N", value_parser = frame_number)]
     pub(crate) frame: Option<u32>,
     /// Extra parameters of the format, as a JSON object

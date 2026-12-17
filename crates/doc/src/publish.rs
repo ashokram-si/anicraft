@@ -21,13 +21,15 @@ pub enum PublishFormat {
     SpriteSheet,
     PngSequence,
     Png,
+    JpegSequence,
+    Jpeg,
     Svg,
     Audio,
 }
 
 impl PublishFormat {
     /// Every format, in the order Publish runs them.
-    pub const ALL: [PublishFormat; 11] = [
+    pub const ALL: [PublishFormat; 13] = [
         PublishFormat::Html,
         PublishFormat::Gif,
         PublishFormat::Apng,
@@ -37,6 +39,8 @@ impl PublishFormat {
         PublishFormat::SpriteSheet,
         PublishFormat::PngSequence,
         PublishFormat::Png,
+        PublishFormat::JpegSequence,
+        PublishFormat::Jpeg,
         PublishFormat::Svg,
         PublishFormat::Audio,
     ];
@@ -53,6 +57,8 @@ impl PublishFormat {
             PublishFormat::SpriteSheet => "sprite_sheet",
             PublishFormat::PngSequence => "png_sequence",
             PublishFormat::Png => "png",
+            PublishFormat::JpegSequence => "jpeg_sequence",
+            PublishFormat::Jpeg => "jpeg",
             PublishFormat::Svg => "svg",
             PublishFormat::Audio => "audio",
         }
@@ -74,6 +80,8 @@ impl PublishFormat {
             PublishFormat::SpriteSheet => "Sprite sheet",
             PublishFormat::PngSequence => "PNG sequence",
             PublishFormat::Png => "PNG image",
+            PublishFormat::JpegSequence => "JPEG sequence",
+            PublishFormat::Jpeg => "JPEG image",
             PublishFormat::Svg => "SVG image",
             PublishFormat::Audio => "Audio",
         }
@@ -92,12 +100,20 @@ impl PublishFormat {
             PublishFormat::SpriteSheet => "{name}_sheet.png",
             PublishFormat::PngSequence => "{name}_frames",
             PublishFormat::Png => "{name}.png",
+            // Not {name}_frames: the PNG sequence has that.
+            PublishFormat::JpegSequence => "{name}_jpeg_frames",
+            PublishFormat::Jpeg => "{name}.jpg",
             PublishFormat::Svg => "{name}.svg",
             PublishFormat::Audio => "{name}.wav",
         }
     }
 
-    /// The file extensions the output may end in (none for the PNG sequence: a folder).
+    /// Whether the output is a folder of `frame_00001` files, one per frame.
+    pub fn is_sequence(self) -> bool {
+        matches!(self, PublishFormat::PngSequence | PublishFormat::JpegSequence)
+    }
+
+    /// The file extensions the output may end in (none for a sequence: a folder).
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             PublishFormat::Html => &["html", "htm"],
@@ -107,7 +123,8 @@ impl PublishFormat {
             PublishFormat::Video => &["webm", "mp4"],
             PublishFormat::Lottie => &["json"],
             PublishFormat::SpriteSheet | PublishFormat::Png => &["png"],
-            PublishFormat::PngSequence => &[],
+            PublishFormat::PngSequence | PublishFormat::JpegSequence => &[],
+            PublishFormat::Jpeg => &["jpg", "jpeg"],
             PublishFormat::Svg => &["svg"],
             PublishFormat::Audio => &["wav"],
         }
@@ -120,6 +137,8 @@ pub const MAX_OUTPUT_CHARS: usize = 512;
 pub const MAX_TITLE_CHARS: usize = 256;
 /// Largest export scale.
 pub const MAX_PUBLISH_SCALE: f32 = 8.0;
+/// JPEG quality a new profile and the export commands use.
+pub const DEFAULT_JPEG_QUALITY: u8 = 90;
 /// Most plays an animated PNG or WebP's loop count says (WebP stores it in 16 bits).
 pub const MAX_PLAYS: u32 = 65_535;
 
@@ -241,6 +260,25 @@ format_settings!(
     }
 );
 format_settings!(
+    /// One JPEG per frame in a folder, the stage colour behind each (`file.export_jpeg_sequence`).
+    JpegSequenceSettings, PublishFormat::JpegSequence, false, {
+        range: FrameRange = FrameRange::default(),
+        scale: f32 = 1.0,
+        /// 1 to 100.
+        quality: u8 = DEFAULT_JPEG_QUALITY,
+    }
+);
+format_settings!(
+    /// One frame as a JPEG, the stage colour behind it (`file.export_jpeg`).
+    JpegSettings, PublishFormat::Jpeg, false, {
+        /// The movie frame (0-based, every scene in order).
+        frame: u32 = 0,
+        scale: f32 = 1.0,
+        /// 1 to 100.
+        quality: u8 = DEFAULT_JPEG_QUALITY,
+    }
+);
+format_settings!(
     /// One frame as an SVG (`file.export_svg`).
     SvgSettings, PublishFormat::Svg, false, {
         /// The movie frame (0-based, every scene in order).
@@ -270,6 +308,8 @@ pub struct PublishProfile {
     pub sprite_sheet: SpriteSheetSettings,
     pub png_sequence: PngSequenceSettings,
     pub png: PngSettings,
+    pub jpeg_sequence: JpegSequenceSettings,
+    pub jpeg: JpegSettings,
     pub svg: SvgSettings,
     pub audio: AudioSettings,
 }
@@ -301,6 +341,8 @@ impl PublishProfile {
             PublishFormat::SpriteSheet => (self.sprite_sheet.enabled, &self.sprite_sheet.output),
             PublishFormat::PngSequence => (self.png_sequence.enabled, &self.png_sequence.output),
             PublishFormat::Png => (self.png.enabled, &self.png.output),
+            PublishFormat::JpegSequence => (self.jpeg_sequence.enabled, &self.jpeg_sequence.output),
+            PublishFormat::Jpeg => (self.jpeg.enabled, &self.jpeg.output),
             PublishFormat::Svg => (self.svg.enabled, &self.svg.output),
             PublishFormat::Audio => (self.audio.enabled, &self.audio.output),
         }
@@ -318,6 +360,8 @@ impl PublishProfile {
             PublishFormat::SpriteSheet => (&mut self.sprite_sheet.enabled, &mut self.sprite_sheet.output),
             PublishFormat::PngSequence => (&mut self.png_sequence.enabled, &mut self.png_sequence.output),
             PublishFormat::Png => (&mut self.png.enabled, &mut self.png.output),
+            PublishFormat::JpegSequence => (&mut self.jpeg_sequence.enabled, &mut self.jpeg_sequence.output),
+            PublishFormat::Jpeg => (&mut self.jpeg.enabled, &mut self.jpeg.output),
             PublishFormat::Svg => (&mut self.svg.enabled, &mut self.svg.output),
             PublishFormat::Audio => (&mut self.audio.enabled, &mut self.audio.output),
         }
@@ -339,10 +383,13 @@ impl PublishProfile {
             }
         }
         clip(&mut self.html.title, MAX_TITLE_CHARS);
-        for s in [&mut self.gif.scale, &mut self.apng.scale, &mut self.webp.scale, &mut self.video.scale, &mut self.sprite_sheet.scale, &mut self.png_sequence.scale, &mut self.png.scale] {
+        for s in [&mut self.gif.scale, &mut self.apng.scale, &mut self.webp.scale, &mut self.video.scale, &mut self.sprite_sheet.scale, &mut self.png_sequence.scale, &mut self.png.scale, &mut self.jpeg_sequence.scale, &mut self.jpeg.scale] {
             *s = clean_scale(*s);
         }
         self.sprite_sheet.padding = self.sprite_sheet.padding.min(256);
+        for q in [&mut self.jpeg_sequence.quality, &mut self.jpeg.quality] {
+            *q = (*q).clamp(1, 100);
+        }
         self.apng.plays = self.apng.plays.min(MAX_PLAYS);
         self.webp.plays = self.webp.plays.min(MAX_PLAYS);
         self.sprite_sheet.columns = self.sprite_sheet.columns.min(10_000);
@@ -350,7 +397,7 @@ impl PublishProfile {
         if !matches!(self.audio.bits, 16 | 24 | 32) {
             self.audio.bits = 16;
         }
-        for r in [&mut self.gif.range, &mut self.apng.range, &mut self.webp.range, &mut self.video.range, &mut self.lottie.range, &mut self.sprite_sheet.range, &mut self.png_sequence.range, &mut self.audio.range] {
+        for r in [&mut self.gif.range, &mut self.apng.range, &mut self.webp.range, &mut self.video.range, &mut self.lottie.range, &mut self.sprite_sheet.range, &mut self.png_sequence.range, &mut self.jpeg_sequence.range, &mut self.audio.range] {
             if let (Some(a), Some(b)) = (r.from, r.to)
                 && b < a
             {

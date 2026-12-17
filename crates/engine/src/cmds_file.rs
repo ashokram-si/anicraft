@@ -3,6 +3,7 @@
 use crate::left_out::LeftOut;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session, format};
+use anicraft_doc::publish::DEFAULT_JPEG_QUALITY;
 use anicraft_doc::{Document, MAX_STAGE_EDGE, Stage, sample};
 use anicraft_render::{View, render};
 use rayon::prelude::*;
@@ -29,6 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             },
         },
         CommandSpec { id: "file.export_png", label: "Export Frame as PNG…", menu: "File/Export", shortcut: None, params: "{path, frame? (in the current scene), scale?, background? (default true: the stage colour; false: transparent)}", mutates: false, run: export_png },
+        CommandSpec { id: "file.export_jpeg", label: "Export Frame as JPEG…", menu: "File/Export", shortcut: None, params: "{path, frame? (in the current scene), scale?, quality? (1 to 100, default 90)} (the stage colour is always behind it: JPEG has no transparency)", mutates: false, run: export_jpeg },
         CommandSpec {
             id: "file.import",
             label: "Import to Stage…",
@@ -65,6 +67,15 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{dir, from?, to? (movie frames: every scene in order), scale?, background? (default true: the stage colour; false: transparent)}",
             mutates: false,
             run: export_sequence,
+        },
+        CommandSpec {
+            id: "file.export_jpeg_sequence",
+            label: "Export JPEG Sequence…",
+            menu: "File/Export",
+            shortcut: None,
+            params: "{dir, from?, to? (movie frames: every scene in order), scale?, quality? (1 to 100, default 90)} → one frame_00001.jpg per frame, the stage colour behind each (JPEG has no transparency)",
+            mutates: false,
+            run: export_jpeg_sequence,
         },
         CommandSpec {
             id: "file.export_svg_sequence",
@@ -372,13 +383,15 @@ pub fn render_png(doc: &Document, frame: u32, scale: f32) -> Result<Vec<u8>> {
 /// stage colour behind the frame or (`background` false) nothing: a transparent PNG with real
 /// alpha (#536).
 pub fn render_png_noting(doc: &Document, frame: u32, scale: f32, background: bool, cut: &LeftOut) -> Result<Vec<u8>> {
+    Ok(render_frame_noting(doc, frame, scale, background.then_some(doc.stage.background), cut)?.encode_png()?)
+}
+
+/// Movie frame `frame` of `doc` drawn at `scale` on `background` (`None`: nothing), noting in
+/// `cut` artwork that was left out (ADR 0128).
+fn render_frame_noting(doc: &Document, frame: u32, scale: f32, background: Option<anicraft_doc::Rgba>, cut: &LeftOut) -> Result<anicraft_render::Pixmap> {
     let dl = cut.evaluate(doc, frame);
-    let mut view = View::stage(doc, scale);
-    if !background {
-        view.background = None;
-    }
-    let (pm, _) = render(&dl, &view)?;
-    Ok(pm.encode_png()?)
+    let view = View { background, ..View::stage(doc, scale) };
+    Ok(render(&dl, &view)?.0)
 }
 
 fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
@@ -390,6 +403,41 @@ fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = render_png_noting(&s.doc, s.doc.scene_start(s.scene).saturating_add(frame), scale_param(p)?, background, &cut)?;
     crate::vfs::write(&path, &bytes)?;
     Ok(cut.noted(json!({"written": path.display().to_string(), "bytes": bytes.len(), "frame": frame})))
+}
+
+/// Export Frame as JPEG (#925): what Export Frame as PNG draws, with the stage colour behind it,
+/// as a JPEG of the asked quality.
+fn export_jpeg(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = PathBuf::from(str_req(p, "path")?);
+    let frame = opt_u32(p, "frame")?.unwrap_or(s.frame);
+    let quality = jpeg_params(p)?;
+    let cut = LeftOut::default();
+    let pm = render_frame_noting(&s.doc, s.doc.scene_start(s.scene).saturating_add(frame), scale_param(p)?, Some(jpeg_matte(&s.doc)), &cut)?;
+    let bytes = pm.encode_jpeg(quality)?;
+    crate::vfs::write(&path, &bytes)?;
+    Ok(cut.noted(json!({"written": path.display().to_string(), "bytes": bytes.len(), "frame": frame, "quality": quality})))
+}
+
+/// JPEG quality, 1 to 100 (default [`DEFAULT_JPEG_QUALITY`]).
+pub(crate) fn quality_param(p: &Value) -> Result<u8> {
+    match opt_u32(p, "quality")? {
+        None => Ok(DEFAULT_JPEG_QUALITY),
+        Some(q @ 1..=100) => Ok(q as u8),
+        Some(_) => Err(EngineError::Param("param 'quality' must be from 1 to 100".into())),
+    }
+}
+
+/// A JPEG export's quality, refusing a transparent background it can't give.
+fn jpeg_params(p: &Value) -> Result<u8> {
+    if opt_bool(p, "background")? == Some(false) {
+        return Err(EngineError::Param("JPEG has no transparency: the stage colour is always behind the frame".into()));
+    }
+    quality_param(p)
+}
+
+/// What a JPEG frame is drawn on: the stage colour made opaque, as JPEG has no transparency.
+fn jpeg_matte(doc: &Document) -> anicraft_doc::Rgba {
+    doc.stage.background.with_alpha(1.0)
 }
 
 /// Largest file Import to Stage reads.
@@ -969,6 +1017,21 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
+    let background = opt_bool(p, "background")?.unwrap_or(true).then_some(s.doc.stage.background);
+    raster_sequence(s, p, "png", background, |pm| Ok(pm.encode_png()?))
+}
+
+/// Export JPEG Sequence (#925): the PNG sequence's frames, each with the stage colour behind it,
+/// as `frame_00001.jpg` files of the asked quality.
+fn export_jpeg_sequence(s: &mut Session, p: &Value) -> Result<Value> {
+    let quality = jpeg_params(p)?;
+    let matte = Some(jpeg_matte(&s.doc));
+    raster_sequence(s, p, "jpg", matte, |pm| Ok(pm.encode_jpeg(quality)?))
+}
+
+/// Every movie frame from `from` to `to` drawn on `background` and encoded by `encode` into
+/// `dir` as `frame_00001.<ext>`.
+fn raster_sequence(s: &mut Session, p: &Value, ext: &str, background: Option<anicraft_doc::Rgba>, encode: impl Fn(&anicraft_render::Pixmap) -> Result<Vec<u8>> + Sync) -> Result<Value> {
     let dir = PathBuf::from(str_req(p, "dir")?);
     // The whole movie: every scene in order.
     let last = s.doc.frame_count().saturating_sub(1);
@@ -978,7 +1041,6 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Param("'to' must not be before 'from'".into()));
     }
     let scale = scale_param(p)?;
-    let background = opt_bool(p, "background")?.unwrap_or(true);
     crate::vfs::create_dir_all(&dir)?;
     // Frames are independent: render and encode them in parallel (each render is itself
     // row-parallel; rayon balances both levels), a batch at a time so memory stays bounded.
@@ -990,9 +1052,9 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     let cut = LeftOut::default();
     let frames: Vec<u32> = (from..=to).collect();
     for batch in frames.chunks(64) {
-        let pngs = batch.par_iter().map(|&f| render_png_noting(doc, f, scale, background, &cut)).collect::<Result<Vec<_>>>()?;
-        for (f, png) in batch.iter().zip(pngs) {
-            crate::vfs::write(&dir.join(format!("frame_{:05}.png", f + 1)), png)?;
+        let images = batch.par_iter().map(|&f| encode(&render_frame_noting(doc, f, scale, background, &cut)?)).collect::<Result<Vec<_>>>()?;
+        for (f, image) in batch.iter().zip(images) {
+            crate::vfs::write(&dir.join(format!("frame_{:05}.{ext}", f + 1)), image)?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;
@@ -1175,6 +1237,93 @@ fn set_stage(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mean difference per colour channel between two RGBA8 images of one size.
+    fn colour_distance(a: &[u8], b: &[u8]) -> f64 {
+        let (sum, n) = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).fold((0u64, 0u64), |(sum, n), (p, q)| (sum + (0..3).map(|i| u64::from(p[i].abs_diff(q[i]))).sum::<u64>(), n + 3));
+        sum as f64 / n.max(1) as f64
+    }
+
+    fn decode_jpeg(path: &str) -> craft_image_codecs::Image {
+        craft_image_codecs::decode_as(craft_image_codecs::Format::Jpeg, &crate::vfs::read(std::path::Path::new(path)).unwrap()).unwrap()
+    }
+
+    /// #925: a JPEG frame is the PNG frame on the stage colour, at the same size, and a lower
+    /// quality is a smaller file further from it.
+    #[test]
+    fn jpeg_frame_is_the_png_frame_and_quality_trades_detail_for_size() {
+        std::thread::spawn(|| {
+            crate::vfs::use_memory();
+            let mut s = Session::new(anicraft_doc::sample::demo());
+            let info = s.info();
+            s.execute("file.export_png", &json!({"path": "f.png", "frame": 3, "scale": 0.5})).unwrap();
+            let fine = s.execute("file.export_jpeg", &json!({"path": "fine.jpg", "frame": 3, "scale": 0.5, "quality": 95})).unwrap();
+            let rough = s.execute("file.export_jpeg", &json!({"path": "rough.jpg", "frame": 3, "scale": 0.5, "quality": 10})).unwrap();
+            assert!(rough["bytes"].as_u64() < fine["bytes"].as_u64(), "lower quality, smaller file: {rough} {fine}");
+            let (fine, rough) = (decode_jpeg("fine.jpg"), decode_jpeg("rough.jpg"));
+            let png = craft_image_codecs::decode_as(craft_image_codecs::Format::Png, &crate::vfs::read(std::path::Path::new("f.png")).unwrap()).unwrap();
+            assert_eq!(fine.dimensions(), png.dimensions(), "the scale asked for");
+            let (png, fine, rough) = (png.to_rgba8(), fine.to_rgba8(), rough.to_rgba8());
+            assert!(colour_distance(&rough, &png) > colour_distance(&fine, &png), "lower quality keeps less detail");
+            for p in [json!({"path": "q.jpg", "quality": 0}), json!({"path": "q.jpg", "quality": 101}), json!({"path": "q.jpg", "background": false})] {
+                assert!(s.execute("file.export_jpeg", &p).is_err(), "{p}");
+            }
+            assert!(!crate::vfs::exists(std::path::Path::new("q.jpg")), "a refused export writes nothing");
+            assert_eq!(s.info(), info, "exporting changes nothing");
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// #925: one JPEG per movie frame, named like the PNG sequence's, and only JPEG frames already
+    /// in the folder ask before they are replaced.
+    #[test]
+    fn jpeg_sequence_writes_each_frame_and_asks_before_replacing_jpeg_frames() {
+        std::thread::spawn(|| {
+            crate::vfs::use_memory();
+            let mut s = Session::new(anicraft_doc::sample::demo());
+            let v = s.execute("file.export_jpeg_sequence", &json!({"dir": "seq", "from": 2, "to": 5, "scale": 0.25})).unwrap();
+            assert_eq!((v["frames"].as_u64(), v["dir"].as_str()), (Some(4), Some("seq")));
+            let single = s.execute("file.export_jpeg", &json!({"path": "one.jpg", "frame": 2, "scale": 0.25})).unwrap();
+            assert!(single["bytes"].as_u64().is_some());
+            let read = |f: &str| crate::vfs::read(std::path::Path::new(f)).unwrap();
+            let frames: Vec<Vec<u8>> = (2..=5u32).map(|f| read(&format!("seq/frame_{:05}.jpg", f + 1))).collect();
+            assert_eq!(frames[0], read("one.jpg"), "each frame is what Export Frame as JPEG writes");
+            assert_ne!(frames[0], frames[3], "the sample moves, so the frames differ");
+            assert!(!crate::vfs::exists(std::path::Path::new("seq/frame_00002.jpg")) && !crate::vfs::exists(std::path::Path::new("seq/frame_00007.jpg")), "only the frames asked for");
+            assert!(s.confirmation("file.export_jpeg_sequence", &json!({"dir": "seq"})).is_some_and(|c| c.irreversible));
+            assert!(s.confirmation("file.export_png_sequence", &json!({"dir": "seq"})).is_none(), "JPEG frames are not PNG frames");
+            assert!(s.execute("file.export_jpeg_sequence", &json!({"dir": "other", "quality": 0})).is_err());
+            assert!(s.execute("file.export_jpeg_sequence", &json!({"dir": "other", "background": false})).is_err(), "no transparent JPEG");
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// #925: the stage colour is behind a JPEG frame, and one that is partly or fully see-through
+    /// still shows as that colour, not as black: JPEG can't be transparent.
+    #[test]
+    fn a_see_through_stage_colour_shows_opaque_in_a_jpeg() {
+        std::thread::spawn(|| {
+            crate::vfs::use_memory();
+            // An empty document: every pixel is stage.
+            let mut s = Session::default();
+            for (i, hex) in ["#33669900", "#33669980", "#336699ff"].into_iter().enumerate() {
+                s.execute("doc.set_stage", &json!({"background": hex})).unwrap();
+                let path = format!("s{i}.jpg");
+                s.execute("file.export_jpeg", &json!({"path": path, "scale": 0.25})).unwrap();
+                s.execute("file.export_jpeg_sequence", &json!({"dir": format!("seq{i}"), "to": 0, "scale": 0.25})).unwrap();
+                for img in [decode_jpeg(&path), decode_jpeg(&format!("seq{i}/frame_00001.jpg"))] {
+                    let corner = &img.to_rgba8()[..3];
+                    let far = corner.iter().zip([0x33u8, 0x66, 0x99]).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0);
+                    let to_black = corner.iter().copied().max().unwrap_or(0);
+                    assert!(far < to_black, "{hex}: the corner {corner:?} is the stage colour, not black");
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     /// #504: one SVG per movie frame, each the same as Export Frame as SVG gives.
     #[test]

@@ -78,7 +78,7 @@ default) or `--loop N` for how many times it plays, and `--background` to draw t
 colour instead of transparency.
 
 Use the `id` from `formats` with `export --format`. To use an exporter plug-in, pass the
-same `--plugins <folder>` to both commands. For PNG and SVG, `export --frame N` selects a
+same `--plugins <folder>` to both commands. For PNG, JPEG and SVG, `export --frame N` selects a
 frame using the same 1-based numbering as `render`.
 
 Every frame is drawn by the same renderer the app uses for its exports, so what you render here

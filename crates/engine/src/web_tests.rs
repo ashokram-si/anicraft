@@ -55,6 +55,7 @@ fn exports_come_back_as_files() {
         let mut s = Session::new(crate::doc::sample::demo());
         for (cmd, params) in [
             ("file.export_png", json!({"path": "frame.png"})),
+            ("file.export_jpeg", json!({"path": "frame.jpg"})),
             ("file.export_svg", json!({"path": "frame.svg"})),
             ("file.export_gif", json!({"path": "movie.gif", "to": 3})),
             ("file.export_apng", json!({"path": "movie.png", "to": 3})),
@@ -69,7 +70,7 @@ fn exports_come_back_as_files() {
         s.execute("file.export_png_sequence", &json!({"dir": "frames", "to": 2})).unwrap();
         let out = vfs::take_written();
         let n = names(&out);
-        for want in ["frame.png", "frame.svg", "movie.gif", "movie.png", "movie.webp", "movie.json", "movie.html", "track.wav", "sheet.png", "sheet.json", "frames/frame_00001.png", "frames/frame_00003.png"] {
+        for want in ["frame.png", "frame.jpg", "frame.svg", "movie.gif", "movie.png", "movie.webp", "movie.json", "movie.html", "track.wav", "sheet.png", "sheet.json", "frames/frame_00001.png", "frames/frame_00003.png"] {
             assert!(n.iter().any(|x| x == want), "{want} missing from {n:?}");
         }
         assert!(out.iter().all(|(_, b)| !b.is_empty()));

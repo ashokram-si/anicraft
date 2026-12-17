@@ -88,6 +88,8 @@ pub fn label(f: PublishFormat) -> &'static str {
         PublishFormat::SpriteSheet => tr_noop!("Sprite sheet"),
         PublishFormat::PngSequence => tr_noop!("PNG sequence"),
         PublishFormat::Png => tr_noop!("PNG image"),
+        PublishFormat::JpegSequence => tr_noop!("JPEG sequence"),
+        PublishFormat::Jpeg => tr_noop!("JPEG image"),
         PublishFormat::Svg => tr_noop!("SVG image"),
         PublishFormat::Audio => tr_noop!("Audio"),
     })
@@ -105,6 +107,8 @@ fn about(f: PublishFormat) -> &'static str {
         PublishFormat::SpriteSheet => tr_noop!("Frames in a grid on one PNG, with a JSON frame map beside it."),
         PublishFormat::PngSequence => tr_noop!("One PNG per frame, in a folder."),
         PublishFormat::Png => tr_noop!("One frame as a PNG image."),
+        PublishFormat::JpegSequence => tr_noop!("One JPEG per frame, in a folder: smaller files, no transparency."),
+        PublishFormat::Jpeg => tr_noop!("One frame as a JPEG image: a smaller file, no transparency."),
         PublishFormat::Svg => tr_noop!("One frame as an SVG drawing."),
         PublishFormat::Audio => tr_noop!("The movie's soundtrack as a WAV file."),
     })
@@ -399,6 +403,17 @@ fn scale_row(app: &mut App, ui: &mut egui::Ui, f: PublishFormat, scale: f32) {
     });
 }
 
+/// JPEG quality, 1 to 100: higher keeps more detail in a larger file.
+fn quality_row(app: &mut App, ui: &mut egui::Ui, f: PublishFormat, quality: u8) {
+    let mut q = quality;
+    form_row(ui, FORM_LABEL_DIALOG, tr!("Quality"), |ui| {
+        let r = ui.add(egui::DragValue::new(&mut q).range(1..=100).speed(0.5)).named(tr!("Quality")).on_hover_text(tr!("Higher keeps more detail in a larger file"));
+        if r.changed() {
+            set(app, f, "quality", json!(q), true);
+        }
+    });
+}
+
 /// How many times it plays: forever, or a count.
 fn plays_row(app: &mut App, ui: &mut egui::Ui, f: PublishFormat, plays: u32) {
     let mut forever = plays == 0;
@@ -525,6 +540,18 @@ fn options(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
             frame_row(app, ui, f, p.png.frame);
             scale_row(app, ui, f, p.png.scale);
             check(app, ui, f, "background", p.png.background, tr!("Stage colour as background"), tr!("Off: transparent"));
+        }
+        PublishFormat::JpegSequence => {
+            range_row(app, ui, f, p.jpeg_sequence.range);
+            scale_row(app, ui, f, p.jpeg_sequence.scale);
+            quality_row(app, ui, f, p.jpeg_sequence.quality);
+            form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("The output is a folder; the frames in it are frame_00001.jpg and on, each with the stage colour behind it.")));
+        }
+        PublishFormat::Jpeg => {
+            frame_row(app, ui, f, p.jpeg.frame);
+            scale_row(app, ui, f, p.jpeg.scale);
+            quality_row(app, ui, f, p.jpeg.quality);
+            form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("JPEG has no transparency: the stage colour is behind the frame.")));
         }
         PublishFormat::Svg => frame_row(app, ui, f, p.svg.frame),
         PublishFormat::Audio => {

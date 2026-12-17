@@ -372,8 +372,8 @@ fn motion(format: &str, a: &MotionArgs, out: &mut dyn Write, err: &mut dyn Write
 /// through `file.export_plugin` (ADR 0088).
 fn export(a: &ExportArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
     refuse_replacing_input(a.document.file.as_deref(), &a.output, "--out")?;
-    // One frame, or a range: png and svg take the first, the others the second.
-    let one_frame = matches!(a.format.as_str(), "png" | "svg");
+    // One frame, or a range: png, jpeg and svg take the first, the others the second.
+    let one_frame = matches!(a.format.as_str(), "png" | "jpeg" | "svg");
     if one_frame && (a.from.is_some() || a.to.is_some()) {
         return Err(CliError::FlagNotUsed { flag: if a.from.is_some() { "--from" } else { "--to" }, format: a.format.clone() });
     }

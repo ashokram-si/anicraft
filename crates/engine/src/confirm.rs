@@ -211,7 +211,7 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
             let same = s.path.as_deref() == Some(path);
             (!same && crate::vfs::exists(path)).then(|| overwrite(path, "Saving"))
         }
-        "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => {
+        "file.export_png" | "file.export_jpeg" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => {
             let path = Path::new(p.get("path").and_then(Value::as_str)?);
             crate::vfs::exists(path).then(|| overwrite(path, "Exporting"))
         }
@@ -239,9 +239,13 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
             let json = path.with_extension("json");
             [path, json.as_path()].into_iter().find(|f| crate::vfs::exists(f)).map(|f| overwrite(f, "Exporting"))
         }
-        "file.export_png_sequence" | "file.export_svg_sequence" => {
+        "file.export_png_sequence" | "file.export_jpeg_sequence" | "file.export_svg_sequence" => {
             let dir = Path::new(p.get("dir").and_then(Value::as_str)?);
-            let ext = if id == "file.export_svg_sequence" { ".svg" } else { ".png" };
+            let ext = match id {
+                "file.export_svg_sequence" => ".svg",
+                "file.export_jpeg_sequence" => ".jpg",
+                _ => ".png",
+            };
             let has_frames = crate::vfs::list(dir, 10_000).iter().any(|e| {
                 let n = e.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
                 n.starts_with("frame_") && n.ends_with(ext)

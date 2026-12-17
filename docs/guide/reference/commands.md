@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 435 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 437 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -22,6 +22,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{folder (the user templates folder), name, category? (default “My Templates”), confirm? (to replace a template of that name)} → {path, thumbnail}: the document as it is, kept as <folder>/<category>/<name>.anicraft with a picture of its first frame; the open document is unchanged`
 - **Export Frame as PNG…** `file.export_png` · File › Export
   Parameters: `{path, frame? (in the current scene), scale?, background? (default true: the stage colour; false: transparent)}`
+- **Export Frame as JPEG…** `file.export_jpeg` · File › Export
+  Parameters: `{path, frame? (in the current scene), scale?, quality? (1 to 100, default 90)} (the stage colour is always behind it: JPEG has no transparency)`
 - **Import to Stage…** `file.import` · File › Import · **Ctrl+R** (macOS **⌘R**) · changes the document
   Parameters: `{path (.svg, .png, .jpg, .bmp, .webp, .gif, .psd; or a .wav, .ogg or .mp3 sound: onto a new layer at the playhead), x?, y? (top-left on the stage; default: centred), cx?, cy? (centred on that point instead), layer? (new (default) | active: a one-layer drawing goes into the active layer's keyframe at the playhead), match_stage?: false (SVG only: set the stage to the SVG size rounded up to whole pixels, and place it at the origin unless coordinates are given)}`
 - **Export Frame as SVG…** `file.export_svg` · File › Export
@@ -32,6 +34,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{path (.png; the frame map goes beside it as .json), from?, to? (movie frames), scale?, columns?, padding?, background?, confirm?}`
 - **Export PNG Sequence…** `file.export_png_sequence` · File › Export
   Parameters: `{dir, from?, to? (movie frames: every scene in order), scale?, background? (default true: the stage colour; false: transparent)}`
+- **Export JPEG Sequence…** `file.export_jpeg_sequence` · File › Export
+  Parameters: `{dir, from?, to? (movie frames: every scene in order), scale?, quality? (1 to 100, default 90)} → one frame_00001.jpg per frame, the stage colour behind each (JPEG has no transparency)`
 - **Export SVG Sequence…** `file.export_svg_sequence` · File › Export
   Parameters: `{dir, from?, to? (movie frames: every scene in order), confirm?} → one frame_00001.svg per frame (vectors, gradients and masks kept)`
 - **Export Animated GIF…** `file.export_gif` · File › Export
@@ -378,7 +382,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Magic Wand Selection** `raw.select_wand` · changes the document
   Parameters: `{x, y (stage coordinates), threshold? (0..=200, default 10: how far each of a pixel's red, green, blue and alpha, 0 to 255, may be from the clicked pixel's), smoothing?: pixels|rough|normal|smooth (default normal: the selection's edge may leave the pixels' edges by 0, 0.5, 1 or 2 bitmap pixels), add?: bool} the Lasso's Magic Wand: on the topmost filled shape under the point, which must be a bitmap that has been broken apart (Modify › Break Apart), selects the area of pixels joined to the clicked one, side to side, whose colour is within the threshold of it. The bitmap is cut along the area's edge, as the Lasso cuts (deselecting heals it). In a tiled bitmap fill the area stays within the copy clicked. Bitmaps of up to 4096 × 4096 pixels → {selected, cut, whole, pixels: the area's size in bitmap pixels, points: the points of its edge, edge_tolerance: how far (in bitmap pixels) the edge may leave the pixels' edges (more than the smoothing asked for when the edge had to be thinned to 10,000 points)}`
 - **Publish Settings** `publish.settings_set` · changes the document
-  Parameters: `{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}`
+  Parameters: `{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | jpeg_sequence | jpeg | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); from, to, scale, quality (1 to 100) (jpeg_sequence); frame, scale, quality (jpeg); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}`
 - **Open Recent** `file.open_recent`
   Parameters: `{index? (in file.recent_list order, from 0) | path?, confirm? (needed over unsaved changes)}: opens it as file.open does; a file that is no longer there stays on the list, marked missing`
 - **Recent Files** `file.recent_list`

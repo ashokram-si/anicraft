@@ -196,6 +196,38 @@ fn publish_writes_every_format_and_reports_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #925: the JPEG image and sequence publish with their own scale and quality.
+#[test]
+fn publish_writes_jpeg_image_and_sequence_with_their_options() {
+    let (mut s, dir) = saved("jpeg");
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "enabled": true, "scale": 0.1, "to": 1, "quality": 40}));
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg", "enabled": true, "scale": 0.2, "frame": 1}));
+    assert!(s.execute("publish.settings_set", &json!({"format": "jpeg", "quality": 0})).is_err(), "quality is 1 to 100");
+    let v = run(&mut s, "file.publish", json!({"formats": ["jpeg_sequence", "jpeg"]}));
+    assert_eq!(v["published"].as_u64(), Some(2), "{v}");
+    let size = |path: &Path| craft_image_codecs::decode_as(craft_image_codecs::Format::Jpeg, &std::fs::read(path).unwrap()).unwrap().dimensions();
+    let (small, large) = (anicraft_render::View::stage(&s.doc, 0.1), anicraft_render::View::stage(&s.doc, 0.2));
+    assert_eq!(size(&dir.join("walk.jpg")), (large.width, large.height), "the image's scale");
+    let frames = dir.join("walk_jpeg_frames");
+    let names: Vec<String> = std::fs::read_dir(&frames).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "frames 1 and 2: {names:?}");
+    for n in &names {
+        assert!(n.starts_with("frame_") && n.ends_with(".jpg"), "{n}");
+        assert_eq!(size(&frames.join(n)), (small.width, small.height), "the sequence's scale");
+    }
+    // The sequence's quality 40 is a smaller file than the default for the same frame.
+    let default = dir.join("default.jpg");
+    run(&mut s, "file.export_jpeg", json!({"path": default.display().to_string(), "frame": 0, "scale": 0.1}));
+    let len = |p: &Path| std::fs::metadata(p).unwrap().len();
+    assert!(len(&frames.join("frame_00001.jpg")) < len(&default), "the sequence's quality");
+    // Another session asks before replacing the frames.
+    run(&mut s, "file.save", json!({}));
+    let mut t = Session::default();
+    run(&mut t, "file.open", json!({"path": dir.join("walk.anicraft").display().to_string()}));
+    assert!(t.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn one_failing_format_doesnt_stop_the_others() {
     let (mut s, dir) = saved("fail");

@@ -32,6 +32,8 @@ pub enum RenderError {
     TooLarge(u32, u32),
     #[error("PNG encoding failed: {0}")]
     Png(String),
+    #[error("JPEG encoding failed: {0}")]
+    Jpeg(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -84,6 +86,15 @@ impl Pixmap {
         encode_png(self.width, self.height, &self.to_rgba8())
     }
 
+    /// Encodes the pixmap as a JPEG of `quality` (1 to 100). JPEG has no alpha, so whatever is
+    /// not opaque is flattened onto black: render on an opaque background to keep its colour.
+    pub fn encode_jpeg(&self, quality: u8) -> Result<Vec<u8>, RenderError> {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        // Premultiplied colour is the colour composited onto black.
+        let rgb: Vec<u8> = self.data.iter().flat_map(|p| [q(p[0]), q(p[1]), q(p[2])]).collect();
+        encode_jpeg(self.width, self.height, rgb, quality)
+    }
+
     pub fn pixel(&self, x: u32, y: u32) -> Option<Premul> {
         if x >= self.width || y >= self.height {
             return None;
@@ -98,6 +109,14 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Rende
         .map_err(|e| RenderError::Png(e.to_string()))?;
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default())
         .map_err(|e| RenderError::Png(e.to_string()))
+}
+
+/// Encodes 8-bit RGB as a JPEG of `quality` (1 to 100).
+pub fn encode_jpeg(width: u32, height: u32, rgb: Vec<u8>, quality: u8) -> Result<Vec<u8>, RenderError> {
+    let img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgb, rgb)
+        .map_err(|e| RenderError::Jpeg(e.to_string()))?;
+    let opts = craft_image_codecs::EncodeOptions { jpeg_quality: quality.clamp(1, 100), ..Default::default() };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &opts).map_err(|e| RenderError::Jpeg(e.to_string()))
 }
 
 /// Where and how to draw.
