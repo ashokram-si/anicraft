@@ -87,11 +87,21 @@ impl Pixmap {
     }
 
     /// Encodes the pixmap as a JPEG of `quality` (1 to 100). JPEG has no alpha, so whatever is
-    /// not opaque is flattened onto black: render on an opaque background to keep its colour.
-    pub fn encode_jpeg(&self, quality: u8) -> Result<Vec<u8>, RenderError> {
+    /// not opaque is flattened onto `matte` (taken as opaque): drawing on a background is not
+    /// enough, as an Erase blend clears pixels back to transparent after it.
+    pub fn encode_jpeg(&self, quality: u8, matte: Rgba) -> Result<Vec<u8>, RenderError> {
+        let m = premultiply(matte.with_alpha(1.0));
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        // Premultiplied colour is the colour composited onto black.
-        let rgb: Vec<u8> = self.data.iter().flat_map(|p| [q(p[0]), q(p[1]), q(p[2])]).collect();
+        // Premultiplied colour over an opaque matte: the pixel plus the matte where it lets
+        // the matte through.
+        let rgb: Vec<u8> = self
+            .data
+            .iter()
+            .flat_map(|p| {
+                let through = 1.0 - p[3].clamp(0.0, 1.0);
+                [q(p[0] + m[0] * through), q(p[1] + m[1] * through), q(p[2] + m[2] * through)]
+            })
+            .collect();
         encode_jpeg(self.width, self.height, rgb, quality)
     }
 
@@ -1865,3 +1875,26 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_tests.rs"]
 mod warp_tests;
+
+#[cfg(test)]
+mod jpeg_tests {
+    use super::*;
+
+    /// A JPEG has no alpha: what isn't opaque is flattened onto the matte, not onto black, so an
+    /// Erase blend that cleared the stage colour shows the stage colour again (#925).
+    #[test]
+    fn a_jpeg_flattens_what_isnt_opaque_onto_the_matte() {
+        let mut pm = Pixmap::new(16, 16).unwrap();
+        // The top half red at half alpha; the bottom half clear.
+        pm.data[..128].fill(premultiply(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 }));
+        let jpeg = pm.encode_jpeg(100, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }).unwrap();
+        let rgba = craft_image_codecs::decode_as(craft_image_codecs::Format::Jpeg, &jpeg).unwrap().to_rgba8();
+        let at = |x: usize, y: usize| {
+            let i = (y * 16 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        let near = |got: [u8; 3], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 8);
+        assert!(near(at(8, 12), [0, 0, 255]), "clear shows the matte: {:?}", at(8, 12));
+        assert!(near(at(8, 3), [128, 0, 128]), "half red over the matte: {:?}", at(8, 3));
+    }
+}

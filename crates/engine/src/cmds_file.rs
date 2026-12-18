@@ -412,8 +412,9 @@ fn export_jpeg(s: &mut Session, p: &Value) -> Result<Value> {
     let frame = opt_u32(p, "frame")?.unwrap_or(s.frame);
     let quality = jpeg_params(p)?;
     let cut = LeftOut::default();
-    let pm = render_frame_noting(&s.doc, s.doc.scene_start(s.scene).saturating_add(frame), scale_param(p)?, Some(jpeg_matte(&s.doc)), &cut)?;
-    let bytes = pm.encode_jpeg(quality)?;
+    let matte = jpeg_matte(&s.doc);
+    let pm = render_frame_noting(&s.doc, s.doc.scene_start(s.scene).saturating_add(frame), scale_param(p)?, Some(matte), &cut)?;
+    let bytes = pm.encode_jpeg(quality, matte)?;
     crate::vfs::write(&path, &bytes)?;
     Ok(cut.noted(json!({"written": path.display().to_string(), "bytes": bytes.len(), "frame": frame, "quality": quality})))
 }
@@ -1025,13 +1026,19 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
 /// as `frame_00001.jpg` files of the asked quality.
 fn export_jpeg_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     let quality = jpeg_params(p)?;
-    let matte = Some(jpeg_matte(&s.doc));
-    raster_sequence(s, p, "jpg", matte, |pm| Ok(pm.encode_jpeg(quality)?))
+    let matte = jpeg_matte(&s.doc);
+    raster_sequence(s, p, "jpg", Some(matte), move |pm| Ok(pm.encode_jpeg(quality, matte)?))
 }
 
 /// Every movie frame from `from` to `to` drawn on `background` and encoded by `encode` into
 /// `dir` as `frame_00001.<ext>`.
-fn raster_sequence(s: &mut Session, p: &Value, ext: &str, background: Option<anicraft_doc::Rgba>, encode: impl Fn(&anicraft_render::Pixmap) -> Result<Vec<u8>> + Sync) -> Result<Value> {
+fn raster_sequence(
+    s: &mut Session,
+    p: &Value,
+    ext: &str,
+    background: Option<anicraft_doc::Rgba>,
+    encode: impl Fn(&anicraft_render::Pixmap) -> Result<Vec<u8>> + Sync,
+) -> Result<Value> {
     let dir = PathBuf::from(str_req(p, "dir")?);
     // The whole movie: every scene in order.
     let last = s.doc.frame_count().saturating_sub(1);

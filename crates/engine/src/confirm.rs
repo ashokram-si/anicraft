@@ -242,15 +242,11 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
         "file.export_png_sequence" | "file.export_jpeg_sequence" | "file.export_svg_sequence" => {
             let dir = Path::new(p.get("dir").and_then(Value::as_str)?);
             let ext = match id {
-                "file.export_svg_sequence" => ".svg",
-                "file.export_jpeg_sequence" => ".jpg",
-                _ => ".png",
+                "file.export_svg_sequence" => "svg",
+                "file.export_jpeg_sequence" => "jpg",
+                _ => "png",
             };
-            let has_frames = crate::vfs::list(dir, 10_000).iter().any(|e| {
-                let n = e.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-                n.starts_with("frame_") && n.ends_with(ext)
-            });
-            has_frames.then(|| Confirmation {
+            crate::vfs::holds_frames(dir, ext).then(|| Confirmation {
                 title: "Replace exported frames?".into(),
                 message: format!("{} already contains exported frames. Matching files will be replaced; this cannot be undone.", dir.display()),
                 action: "Replace".into(),

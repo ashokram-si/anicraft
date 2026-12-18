@@ -228,6 +228,22 @@ fn publish_writes_jpeg_image_and_sequence_with_their_options() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What one format published doesn't let another replace files without asking: a JPEG sequence
+/// sharing the PNG sequence's folder asks before it replaces JPEG frames already there (#925).
+#[test]
+fn a_published_png_sequence_doesnt_let_a_jpeg_sequence_replace_frames_unasked() {
+    let (mut s, dir) = saved("owned");
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "to": 0}));
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames", "scale": 0.1, "to": 0}));
+    run(&mut s, "file.publish", json!({"formats": ["png_sequence"]}));
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_00001.png").is_file());
+    assert!(s.confirmation("file.publish", &json!({"formats": ["png_sequence"]})).is_none(), "its own frames");
+    std::fs::write(frames.join("frame_00001.jpg"), [0u8; 4]).unwrap();
+    assert!(s.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some(), "JPEG frames it didn't write");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn one_failing_format_doesnt_stop_the_others() {
     let (mut s, dir) = saved("fail");

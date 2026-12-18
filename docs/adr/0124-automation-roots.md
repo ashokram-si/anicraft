@@ -41,9 +41,9 @@ inside a root; each Craft app has its own. PhotoCraft's flags are the model for 
 
 2. **Read and write are separate.** Reading a file's contents or listing a folder needs a read
    root; creating, replacing, renaming or deleting needs the write root. A write root grants
-   no reading, except the question "is it there, how large is it?", which either kind of root
-   answers: a command asks that before it replaces a file, and ADR 0004's confirmation must
-   keep working in the write root.
+   no reading, except the question "is it there, how large is it?" (for a sequence's folder,
+   "does it hold exported frames?"), which either kind of root answers: a command asks that
+   before it replaces a file, and ADR 0004's confirmation must keep working in the write root.
 
 3. **Resolution** (`engine::access::resolve`): the path is made absolute; the longest part
    that exists is resolved by the operating system (`canonicalize`: `..`, symbolic links,

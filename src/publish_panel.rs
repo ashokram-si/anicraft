@@ -240,7 +240,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
 fn finish(app: &mut App, job: Job) {
     let report = Report { outcomes: job.done };
     let files = report.files();
-    app.s.published.extend(files.iter().cloned());
+    app.s.published.extend(report.owned());
     if crate::platform::WEB {
         // In a browser the files are in memory: they go to the downloads, in one ZIP when there
         // are several (ADR 0060).

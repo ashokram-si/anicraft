@@ -79,10 +79,12 @@ code, SDK or asset was used.
    * `file.publish {formats?, confirm?}` (Shift+F12) runs the publish on the caller's thread
      and returns the report. The CLI and MCP wait for it, which is what a script wants.
 7. **Overwriting follows ADR 0004.** Replacing files on disk can't be undone, so
-   `file.publish` needs confirmation when outputs already exist (for a PNG sequence, a folder
-   that already holds exported frames). The single confirmation lists the files. To keep
-   publishing a one-key action, **files this session's own publishes wrote are replaced
-   without asking again** (`Session::published`, which is not stored in the document). So the
+   `file.publish` needs confirmation when outputs already exist (for a PNG or JPEG sequence, a
+   folder that already holds exported frames of that format). The single confirmation lists
+   the files. To keep publishing a one-key action, **files this session's own publishes wrote
+   are replaced without asking again** (`Session::published`, which is not stored in the
+   document; a sequence's frames are counted per format, so publishing PNG frames to a folder
+   doesn't let a JPEG sequence replace JPEG frames there unasked). So the
    first Publish over existing files in a session asks once, and the next ones don't. The
    desktop export commands keep their own confirmations, but Publish's confirmation covers
    them (its steps carry `confirm`).

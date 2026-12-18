@@ -189,3 +189,22 @@ fn a_bounded_read_stays_inside_the_read_root() {
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{d}: {e}");
     }
 }
+
+/// Before a sequence replaces frames in the write root, automation is asked to confirm, though
+/// the write root isn't a read root: whether frames are there is a probe, as [`crate::vfs::exists`]
+/// is, not a read (#925).
+#[test]
+fn a_sequence_asks_before_replacing_frames_in_the_write_root() {
+    let (s, roots) = scratch("frames");
+    let frames = s.0.join("out").join("frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    for f in ["frame_00001.png", "frame_00001.jpg", "frame_00001.svg"] {
+        std::fs::write(frames.join(f), [0u8; 4]).unwrap();
+    }
+    let session = Session::default();
+    let _g = access::confine(roots);
+    for id in ["file.export_png_sequence", "file.export_jpeg_sequence", "file.export_svg_sequence"] {
+        assert!(session.confirmation(id, &json!({"dir": text(&frames)})).is_some(), "{id}");
+    }
+    assert!(session.confirmation("file.export_png_sequence", &json!({"dir": text(&s.0.join("out"))})).is_none(), "no frames there");
+}

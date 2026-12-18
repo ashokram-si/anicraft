@@ -317,6 +317,23 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     mem(|m| m.remove_file(path)).unwrap_or_else(|| std::fs::remove_file(path))
 }
 
+/// Whether folder `dir` already holds exported frames with extension `ext`
+/// (`frame_00001.<ext>`), which exporting a sequence there would replace. Like [`exists`], this
+/// only asks whether files are there, so automation may ask it of the write root as well as the
+/// read roots; it answers about these names alone, so it lists nothing. Every entry is looked
+/// at, however many there are.
+pub(crate) fn holds_frames(dir: &Path, ext: &str) -> bool {
+    if check(dir, Access::Probe).is_err() {
+        return false;
+    }
+    let suffix = format!(".{ext}");
+    let frame = |n: &str| n.starts_with("frame_") && n.ends_with(&suffix);
+    match mem(|m| m.list(dir, usize::MAX).iter().any(|p| p.file_name().is_some_and(|n| frame(&n.to_string_lossy())))) {
+        Some(found) => found,
+        None => std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| frame(&e.file_name().to_string_lossy()))).unwrap_or(false),
+    }
+}
+
 /// The entries of folder `dir`, at most `limit` (none if it can't be read).
 pub fn list(dir: &Path, limit: usize) -> Vec<PathBuf> {
     if check(dir, Access::Read).is_err() {

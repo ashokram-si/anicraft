@@ -110,7 +110,16 @@ impl PublishFormat {
 
     /// Whether the output is a folder of `frame_00001` files, one per frame.
     pub fn is_sequence(self) -> bool {
-        matches!(self, PublishFormat::PngSequence | PublishFormat::JpegSequence)
+        self.frame_extension().is_some()
+    }
+
+    /// The extension of a sequence's frame files (`frame_00001.<ext>`); `None` if it isn't one.
+    pub fn frame_extension(self) -> Option<&'static str> {
+        match self {
+            PublishFormat::PngSequence => Some("png"),
+            PublishFormat::JpegSequence => Some("jpg"),
+            _ => None,
+        }
     }
 
     /// The file extensions the output may end in (none for a sequence: a folder).

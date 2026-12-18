@@ -498,7 +498,8 @@ pub struct Session {
     /// A Brush stroke's outline the editor traced on another thread (ADR 0129): `draw.brush`
     /// asked for the same stroke takes it instead of tracing again. Never in the document.
     pub staged_stroke: Option<cmds_brush::PreparedStroke>,
-    /// Files this session's publishes wrote: publishing again replaces them without asking.
+    /// What this session's publishes wrote, as [`publish::owned`] names it (a file, or a
+    /// sequence's frames of one format): publishing again replaces them without asking.
     pub published: std::collections::BTreeSet<PathBuf>,
     /// The files opened and saved last, and pinned favourites (ADR 0059). They belong to the
     /// session, not the document: they survive New and Open. The desktop app keeps them in its

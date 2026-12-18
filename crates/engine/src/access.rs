@@ -34,8 +34,9 @@ pub enum Access {
     Read,
     /// Create, replace, rename or delete: inside the write root.
     Write,
-    /// Ask whether it exists or how large it is: inside either (a command asks before it
-    /// replaces a file, so the write root's files must be visible that far).
+    /// Ask whether it exists or how large it is, or whether a folder holds exported frames:
+    /// inside either (a command asks before it replaces a file, so the write root's files must
+    /// be visible that far).
     Probe,
 }
 

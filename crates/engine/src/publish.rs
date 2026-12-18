@@ -306,23 +306,28 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
     Ok(steps)
 }
 
+/// What [`Session::published`] records for `format` writing `output`: the file itself, or for
+/// a sequence its folder's frames of that format (`frame_*.png`), as a PNG and a JPEG sequence
+/// may share a folder and each replaces only its own frames.
+pub fn owned(format: PublishFormat, output: &Path) -> PathBuf {
+    match format.frame_extension() {
+        Some(ext) => output.join(format!("frame_*.{ext}")),
+        None => output.to_path_buf(),
+    }
+}
+
 /// Files already there that publishing `steps` would replace (a sequence's folder when it holds
-/// exported frames), leaving out those this session published itself.
+/// exported frames of its format), leaving out those this session published itself.
 pub fn existing(s: &Session, steps: &[Step]) -> Vec<PathBuf> {
     let mut v = Vec::new();
     for st in steps.iter().filter(|st| st.skip.is_none()) {
         for o in &st.outputs {
-            if s.published.contains(o) {
+            if s.published.contains(&owned(st.format, o)) {
                 continue;
             }
-            let there = if st.format.is_sequence() {
-                let ext = if st.format == PublishFormat::JpegSequence { ".jpg" } else { ".png" };
-                crate::vfs::list(o, 10_000).iter().any(|e| {
-                    let n = e.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-                    n.starts_with("frame_") && n.ends_with(ext)
-                })
-            } else {
-                crate::vfs::exists(o)
+            let there = match st.format.frame_extension() {
+                Some(ext) => crate::vfs::holds_frames(o, ext),
+                None => crate::vfs::exists(o),
             };
             if there {
                 v.push(o.clone());
@@ -408,6 +413,10 @@ impl Report {
     }
     pub fn files(&self) -> Vec<PathBuf> {
         self.outcomes.iter().flat_map(|o| o.files.iter().cloned()).collect()
+    }
+    /// What the session records as published by this run ([`owned`]).
+    pub fn owned(&self) -> Vec<PathBuf> {
+        self.outcomes.iter().flat_map(|o| o.files.iter().map(|f| owned(o.format, f))).collect()
     }
     /// One sentence per format with something to say (left out, skipped, failed), in order.
     pub fn summary(&self) -> String {
@@ -540,7 +549,7 @@ fn publish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut job = Publisher::new(s.doc.clone(), s.path.clone(), steps, control);
     job.run_all();
     let report = job.report();
-    s.published.extend(report.files());
+    s.published.extend(report.owned());
     Ok(report.to_json())
 }
 
