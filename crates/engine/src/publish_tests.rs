@@ -244,6 +244,74 @@ fn a_published_png_sequence_doesnt_let_a_jpeg_sequence_replace_frames_unasked() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A PNG and a JPEG sequence may share a folder: their frames don't collide. A still named like
+/// one of the sequence's frames does.
+#[test]
+fn sequences_of_two_formats_share_a_folder_and_a_still_cant_take_a_frame_name() {
+    let (mut s, dir) = saved("share");
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "to": 0}));
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "enabled": true, "output": "{name}_frames", "scale": 0.1, "to": 0}));
+    let v = run(&mut s, "file.publish", json!({"formats": ["png_sequence", "jpeg_sequence"]}));
+    assert_eq!(v["published"].as_u64(), Some(2), "{v}");
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_00001.png").is_file() && frames.join("frame_00001.jpg").is_file());
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/FRAME_00001.PNG"}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both write"), "{e}");
+    // A still beside the frames, not named like one, doesn't collide.
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_frames/frame_cover.png"}));
+    assert!(s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).is_ok());
+    // Nor may a still take the sequence's folder name.
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}.png"}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}.png"}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both write"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a still published records can't stand for a sequence's frames, even when the still's
+/// name is the literal `frame_*.jpg` (a valid name outside Windows).
+#[cfg(unix)]
+#[test]
+fn a_still_named_like_the_frames_doesnt_let_a_sequence_replace_them_unasked() {
+    let (mut s, dir) = saved("star");
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg", "enabled": true, "output": "{name}_frames/frame_*.jpg", "scale": 0.1}));
+    run(&mut s, "file.publish", json!({"formats": ["jpeg"]}));
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_*.jpg").is_file());
+    std::fs::write(frames.join("frame_00001.jpg"), [0u8; 4]).unwrap();
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames", "scale": 0.1, "to": 0}));
+    assert!(s.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Frames are found whatever the case of their names (Windows and macOS see `FRAME_00001.JPG`
+/// as the file the export writes), and a folder that can't be listed may hold frames.
+#[test]
+fn a_sequence_asks_about_frames_in_any_case_and_in_a_folder_it_cant_list() {
+    let dir = temp("case");
+    let frames = dir.join("frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    std::fs::write(frames.join("FRAME_00001.JPG"), [0u8; 4]).unwrap();
+    let s = Session::default();
+    let ask = |d: &Path| s.confirmation("file.export_jpeg_sequence", &json!({"dir": d.display().to_string()})).is_some();
+    assert!(ask(&frames), "upper case frames");
+    assert!(!ask(&dir.join("none")), "no folder yet");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hidden = dir.join("hidden");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let listable = std::fs::read_dir(&hidden).is_ok();
+        let asked = ask(&hidden);
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Running as root, the folder can be listed anyway, and it is empty.
+        assert!(asked || listable, "a folder it can write but not list");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn one_failing_format_doesnt_stop_the_others() {
     let (mut s, dir) = saved("fail");

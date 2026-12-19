@@ -326,12 +326,25 @@ pub(crate) fn holds_frames(dir: &Path, ext: &str) -> bool {
     if check(dir, Access::Probe).is_err() {
         return false;
     }
-    let suffix = format!(".{ext}");
-    let frame = |n: &str| n.starts_with("frame_") && n.ends_with(&suffix);
+    let frame = |n: &str| is_frame_name(n, ext);
     match mem(|m| m.list(dir, usize::MAX).iter().any(|p| p.file_name().is_some_and(|n| frame(&n.to_string_lossy())))) {
         Some(found) => found,
-        None => std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| frame(&e.file_name().to_string_lossy()))).unwrap_or(false),
+        None => match std::fs::read_dir(dir) {
+            Ok(rd) => rd.flatten().any(|e| frame(&e.file_name().to_string_lossy())),
+            // No folder yet: nothing to replace.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            // A folder that can be written but not read may hold frames: ask.
+            Err(_) => dir.is_dir(),
+        },
     }
+}
+
+/// Whether `name` is an exported frame's name with extension `ext` (`frame_` and its number,
+/// `frame_00001.<ext>`), in any case: Windows and macOS see `FRAME_00001.JPG` as the same file.
+pub(crate) fn is_frame_name(name: &str, ext: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let number = n.strip_prefix("frame_").and_then(|r| r.strip_suffix(&ext.to_ascii_lowercase())).and_then(|r| r.strip_suffix('.'));
+    number.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The entries of folder `dir`, at most `limit` (none if it can't be read).

@@ -43,7 +43,8 @@ current frame for PNG and SVG stills. To choose frames, scale, looping or a back
 
 If the file is already there, AniCraft asks before replacing it. A sprite sheet asks if either
 the PNG or its frame map is there, and a PNG, JPEG or SVG sequence asks if the folder already
-holds exported frames of its kind.
+holds exported frames of its kind (in any case, `FRAME_00001.JPG` too), or if the folder can't
+be listed.
 
 ## Notes on each format
 

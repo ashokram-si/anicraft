@@ -295,10 +295,10 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         p.insert(key.into(), json!(path_s));
         // Publish's own confirmation covers replacing files (`existing`).
         p.insert("confirm".into(), json!(true));
-        // Two formats writing one file would leave only the second (names compared as the
-        // case-insensitive file systems of Windows and macOS see them).
-        let same = |a: &Path, b: &Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
-        if let Some(other) = steps.iter().find(|s| s.outputs.iter().any(|o| outputs.iter().any(|n| same(o, n)))) {
+        // Two formats writing one file would leave only the second. A PNG and a JPEG sequence
+        // may share a folder: their frames don't collide.
+        let clash = |s: &&Step| s.outputs.iter().any(|o| outputs.iter().any(|n| owned(s.format, o).collides(&owned(f, n))));
+        if let Some(other) = steps.iter().find(clash) {
             return Err(format!("{} and {} would both write {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
         }
         steps.push(Step { format: f, command, params: Value::Object(p), outputs, scene, frames, skip });
@@ -306,13 +306,36 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
     Ok(steps)
 }
 
-/// What [`Session::published`] records for `format` writing `output`: the file itself, or for
-/// a sequence its folder's frames of that format (`frame_*.png`), as a PNG and a JPEG sequence
-/// may share a folder and each replaces only its own frames.
-pub fn owned(format: PublishFormat, output: &Path) -> PathBuf {
+/// What one format writes: a file, or a folder's frames with one extension
+/// (`frame_00001.<ext>` and on). [`Session::published`] records these.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Output {
+    File(PathBuf),
+    Frames { dir: PathBuf, ext: &'static str },
+}
+
+impl Output {
+    /// Whether writing both would write one file twice, or a file where a folder goes (names
+    /// compared as the case-insensitive file systems of Windows and macOS see them).
+    pub fn collides(&self, other: &Output) -> bool {
+        let same = |a: &Path, b: &Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
+        let frame_in = |file: &Path, dir: &Path, ext: &str| {
+            file.parent().is_some_and(|p| same(p, dir)) && file.file_name().is_some_and(|n| crate::vfs::is_frame_name(&n.to_string_lossy(), ext))
+        };
+        match (self, other) {
+            (Output::File(a), Output::File(b)) => same(a, b),
+            (Output::Frames { dir: a, ext: x }, Output::Frames { dir: b, ext: y }) => same(a, b) && x.eq_ignore_ascii_case(y),
+            (Output::File(f), Output::Frames { dir, ext }) | (Output::Frames { dir, ext }, Output::File(f)) => same(f, dir) || frame_in(f, dir, ext),
+        }
+    }
+}
+
+/// What `format` writing to `output` (a file, or a sequence's folder) writes. A PNG and a JPEG
+/// sequence may share a folder, and each replaces only its own frames.
+pub fn owned(format: PublishFormat, output: &Path) -> Output {
     match format.frame_extension() {
-        Some(ext) => output.join(format!("frame_*.{ext}")),
-        None => output.to_path_buf(),
+        Some(ext) => Output::Frames { dir: output.to_path_buf(), ext },
+        None => Output::File(output.to_path_buf()),
     }
 }
 
@@ -415,7 +438,7 @@ impl Report {
         self.outcomes.iter().flat_map(|o| o.files.iter().cloned()).collect()
     }
     /// What the session records as published by this run ([`owned`]).
-    pub fn owned(&self) -> Vec<PathBuf> {
+    pub fn owned(&self) -> Vec<Output> {
         self.outcomes.iter().flat_map(|o| o.files.iter().map(|f| owned(o.format, f))).collect()
     }
     /// One sentence per format with something to say (left out, skipped, failed), in order.

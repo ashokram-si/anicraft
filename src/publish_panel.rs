@@ -870,7 +870,7 @@ mod tests {
         let r = app.publish.report.clone().expect("a report");
         assert_eq!((r.count(Status::Published), r.count(Status::Skipped)), (2, 1));
         assert!(dir.join("walk.gif").is_file() && dir.join("walk.html").is_file());
-        assert!(app.s.published.contains(&dir.join("walk.gif")), "the session knows what it published");
+        assert!(app.s.published.contains(&anicraft_engine::publish::Output::File(dir.join("walk.gif"))), "the session knows what it published");
         // Published again: no question, this session wrote them.
         assert!(app.s.confirmation("file.publish", &json!({})).is_none());
         frames(&mut app, &ctx, 1);
