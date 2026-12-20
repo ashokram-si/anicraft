@@ -257,7 +257,7 @@ fn sequences_of_two_formats_share_a_folder_and_a_still_cant_take_a_frame_name() 
     assert!(frames.join("frame_00001.png").is_file() && frames.join("frame_00001.jpg").is_file());
     run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/FRAME_00001.PNG"}));
     let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both write"), "{e}");
+    assert!(e.to_string().contains("would both use"), "{e}");
     // A still beside the frames, not named like one, doesn't collide.
     run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_frames/frame_cover.png"}));
     assert!(s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).is_ok());
@@ -265,7 +265,34 @@ fn sequences_of_two_formats_share_a_folder_and_a_still_cant_take_a_frame_name() 
     run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}.png"}));
     run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}.png"}));
     let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both write"), "{e}");
+    assert!(e.to_string().contains("would both use"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A still clashes with a sequence only under a name the export writes (`frame_00001.png`, not
+/// `frame_1.png`), and a sequence's folder can't be another sequence's frame file.
+#[test]
+fn only_names_the_export_writes_clash_with_a_sequence() {
+    let (mut s, dir) = saved("names");
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "to": 0}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/frame_1.png"}));
+    let v = run(&mut s, "file.publish", json!({"formats": ["png_sequence", "png"], "confirm": true}));
+    assert_eq!(v["published"].as_u64(), Some(2), "{v}");
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_1.png").is_file() && frames.join("frame_00001.png").is_file());
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames/frame_00001.png", "scale": 0.1, "to": 0}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "jpeg_sequence"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    // The other way round: the PNG sequence's folder is a JPEG frame.
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames"}));
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}_frames/frame_00001.jpg"}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "jpeg_sequence"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    // A still in a folder that another format writes as a file.
+    run(&mut s, "publish.settings_set", json!({"format": "gif", "enabled": true, "output": "{name}_x.gif"}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_x.gif/a.png"}));
+    let e = s.execute("file.publish", &json!({"formats": ["gif", "png"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

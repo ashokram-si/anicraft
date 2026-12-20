@@ -299,7 +299,7 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         // may share a folder: their frames don't collide.
         let clash = |s: &&Step| s.outputs.iter().any(|o| outputs.iter().any(|n| owned(s.format, o).collides(&owned(f, n))));
         if let Some(other) = steps.iter().find(clash) {
-            return Err(format!("{} and {} would both write {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
+            return Err(format!("{} and {} would both use {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
         }
         steps.push(Step { format: f, command, params: Value::Object(p), outputs, scene, frames, skip });
     }
@@ -315,19 +315,42 @@ pub enum Output {
 }
 
 impl Output {
-    /// Whether writing both would write one file twice, or a file where a folder goes (names
-    /// compared as the case-insensitive file systems of Windows and macOS see them).
+    /// Whether writing both would write one file twice, or a file where the other needs a
+    /// folder (names compared as the case-insensitive file systems of Windows and macOS see them).
     pub fn collides(&self, other: &Output) -> bool {
-        let same = |a: &Path, b: &Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
-        let frame_in = |file: &Path, dir: &Path, ext: &str| {
-            file.parent().is_some_and(|p| same(p, dir)) && file.file_name().is_some_and(|n| crate::vfs::is_frame_name(&n.to_string_lossy(), ext))
+        let same_file = match (self, other) {
+            (Output::File(a), Output::File(b)) => same_path(a, b),
+            (Output::Frames { dir: a, ext: x }, Output::Frames { dir: b, ext: y }) => same_path(a, b) && x.eq_ignore_ascii_case(y),
+            (Output::File(f), frames @ Output::Frames { .. }) | (frames @ Output::Frames { .. }, Output::File(f)) => frames.writes(f),
         };
-        match (self, other) {
-            (Output::File(a), Output::File(b)) => same(a, b),
-            (Output::Frames { dir: a, ext: x }, Output::Frames { dir: b, ext: y }) => same(a, b) && x.eq_ignore_ascii_case(y),
-            (Output::File(f), Output::Frames { dir, ext }) | (Output::Frames { dir, ext }, Output::File(f)) => same(f, dir) || frame_in(f, dir, ext),
+        same_file || self.folders().any(|d| other.writes(d)) || other.folders().any(|d| self.writes(d))
+    }
+
+    /// Whether this writes the file `p`: a sequence writes only the names its export makes, for
+    /// any frame number (the range may change before a later publish).
+    fn writes(&self, p: &Path) -> bool {
+        match self {
+            Output::File(f) => same_path(f, p),
+            Output::Frames { dir, ext } => {
+                p.parent().is_some_and(|d| same_path(d, dir))
+                    && p.file_name().is_some_and(|n| crate::vfs::is_exported_frame_name(&n.to_string_lossy(), ext))
+            }
         }
     }
+
+    /// The folders this needs: a file's, or a sequence's folder, and each folder they are in.
+    fn folders(&self) -> std::path::Ancestors<'_> {
+        match self {
+            Output::File(f) => f.parent().unwrap_or(Path::new("")).ancestors(),
+            Output::Frames { dir, .. } => dir.ancestors(),
+        }
+    }
+}
+
+/// Whether `a` and `b` name one file on the case-insensitive file systems of Windows and macOS.
+/// An empty path is never a file.
+fn same_path(a: &Path, b: &Path) -> bool {
+    !a.as_os_str().is_empty() && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 /// What `format` writing to `output` (a file, or a sequence's folder) writes. A PNG and a JPEG

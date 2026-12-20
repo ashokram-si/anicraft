@@ -339,12 +339,21 @@ pub(crate) fn holds_frames(dir: &Path, ext: &str) -> bool {
     }
 }
 
-/// Whether `name` is an exported frame's name with extension `ext` (`frame_` and its number,
+/// Whether `name` is named like an exported frame with extension `ext` (`frame_` and any digits,
 /// `frame_00001.<ext>`), in any case: Windows and macOS see `FRAME_00001.JPG` as the same file.
 pub(crate) fn is_frame_name(name: &str, ext: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let number = n.strip_prefix("frame_").and_then(|r| r.strip_suffix(&ext.to_ascii_lowercase())).and_then(|r| r.strip_suffix('.'));
     number.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `name` is one a sequence's export writes with extension `ext`: `frame_` and the
+/// frame's number from 1, padded to at least five digits (`frame_00001.<ext>`,
+/// `frame_123456.<ext>`), in any case. Unlike [`is_frame_name`], `frame_1.<ext>` is not one.
+pub(crate) fn is_exported_frame_name(name: &str, ext: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let number = n.strip_prefix("frame_").and_then(|r| r.strip_suffix(&ext.to_ascii_lowercase())).and_then(|r| r.strip_suffix('.'));
+    number.is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()) && d.parse::<u64>().is_ok_and(|f| f >= 1 && format!("{f:05}") == d))
 }
 
 /// The entries of folder `dir`, at most `limit` (none if it can't be read).
@@ -417,6 +426,22 @@ impl io::Write for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_frame_names_are_the_ones_the_export_writes() {
+        for name in ["frame_00001.png", "FRAME_00001.PNG", "frame_99999.png", "frame_100000.png", "frame_123456.png"] {
+            assert!(is_exported_frame_name(name, "png"), "{name}");
+        }
+        let long = format!("frame_{}.png", "9".repeat(25));
+        let not =
+            ["frame_1.png", "frame_00000.png", "frame_0.png", "frame_000001.png", "frame_+0001.png", "frame_.png", "frame_png", "frame_00001..png"];
+        for name in not.iter().copied().chain([long.as_str(), "frame_\u{ff10}\u{ff10}\u{ff10}01.png"]) {
+            assert!(!is_exported_frame_name(name, "png"), "{name}");
+        }
+        assert!(!is_exported_frame_name("frame_00001.jpg", "png"));
+        // The probe for frames to replace still takes any digits.
+        assert!(is_frame_name("frame_1.png", "png"));
+    }
 
     #[test]
     fn temp_files_are_created_exclusively() {
