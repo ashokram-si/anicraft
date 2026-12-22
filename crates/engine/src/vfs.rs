@@ -330,7 +330,8 @@ pub(crate) fn holds_frames(dir: &Path, ext: &str) -> bool {
     match mem(|m| m.list(dir, usize::MAX).iter().any(|p| p.file_name().is_some_and(|n| frame(&n.to_string_lossy())))) {
         Some(found) => found,
         None => match std::fs::read_dir(dir) {
-            Ok(rd) => rd.flatten().any(|e| frame(&e.file_name().to_string_lossy())),
+            // An entry that can't be read may be a frame: ask.
+            Ok(mut rd) => rd.any(|e| e.map_or(true, |e| frame(&e.file_name().to_string_lossy()))),
             // No folder yet: nothing to replace.
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             // A folder that can be written but not read may hold frames: ask.
