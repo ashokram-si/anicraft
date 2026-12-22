@@ -431,7 +431,13 @@ mod tests {
 
     #[test]
     fn exported_frame_names_are_the_ones_the_export_writes() {
-        let names = [("frame_00001.png", 1), ("FRAME_00001.PNG", 1), ("frame_99999.png", 99_999), ("frame_100000.png", 100_000), ("frame_123456.png", 123_456)];
+        let names = [
+            ("frame_00001.png", 1),
+            ("FRAME_00001.PNG", 1),
+            ("frame_99999.png", 99_999),
+            ("frame_100000.png", 100_000),
+            ("frame_123456.png", 123_456),
+        ];
         for (name, number) in names {
             assert_eq!(exported_frame_number(name, "png"), Some(number), "{name}");
         }

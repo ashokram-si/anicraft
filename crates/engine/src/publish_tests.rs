@@ -305,6 +305,14 @@ fn a_still_may_take_a_frame_name_outside_the_sequences_range() {
     let both = json!({"formats": ["png_sequence", "png"], "confirm": true});
     run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "from": 1, "to": 1}));
     let frames = dir.join("walk_frames");
+    // A file already there under the still's name asks before it is replaced.
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/frame_00003.png"}));
+    let ask = json!({"formats": ["png_sequence", "png"]});
+    assert!(s.confirmation("file.publish", &ask).is_none(), "nothing there yet");
+    std::fs::create_dir_all(&frames).unwrap();
+    std::fs::write(frames.join("frame_00003.png"), b"someone else's").unwrap();
+    assert!(s.confirmation("file.publish", &ask).is_some(), "someone else's frame 3 would be replaced");
+    std::fs::remove_dir_all(&frames).unwrap();
     for still in ["frame_00001.png", "frame_00003.png", "frame_00500.png"] {
         run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": format!("{{name}}_frames/{still}")}));
         let v = run(&mut s, "file.publish", both.clone());
