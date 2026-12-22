@@ -155,6 +155,8 @@ pub struct Step {
     /// The scene the export runs in (one-frame formats), and frames it makes (0: not counted).
     pub scene: usize,
     pub frames: u64,
+    /// The number in a sequence's first file name (`frame_00001` is 1).
+    pub first: u64,
     /// Why it won't run here, when it won't.
     pub skip: Option<String>,
 }
@@ -188,6 +190,12 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         let path_s = out.display().to_string();
         let mut p = Map::new();
         let (mut scene, mut skip) = (0, None);
+        let first = match f {
+            PublishFormat::PngSequence => prof.png_sequence.range.from,
+            PublishFormat::JpegSequence => prof.jpeg_sequence.range.from,
+            _ => None,
+        };
+        let first = u64::from(first.unwrap_or(0).min(last)) + 1;
         let (command, frames, outputs) = match f {
             PublishFormat::Html => {
                 let h = &prof.html;
@@ -295,15 +303,48 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         p.insert(key.into(), json!(path_s));
         // Publish's own confirmation covers replacing files (`existing`).
         p.insert("confirm".into(), json!(true));
-        // Two formats writing one file would leave only the second. A PNG and a JPEG sequence
-        // may share a folder: their frames don't collide.
-        let clash = |s: &&Step| s.outputs.iter().any(|o| outputs.iter().any(|n| owned(s.format, o).collides(&owned(f, n))));
-        if let Some(other) = steps.iter().find(clash) {
+        let step = Step { format: f, command, params: Value::Object(p), outputs, scene, frames, first, skip };
+        // Two formats writing one file would leave only the second.
+        if let Some(other) = steps.iter().find(|s| s.collides(&step)) {
             return Err(format!("{} and {} would both use {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
         }
-        steps.push(Step { format: f, command, params: Value::Object(p), outputs, scene, frames, skip });
+        steps.push(step);
     }
     Ok(steps)
+}
+
+impl Step {
+    /// Whether running both would write one file twice, or a file where the other needs a folder.
+    /// A PNG and a JPEG sequence may share a folder: their frames don't collide.
+    fn collides(&self, other: &Step) -> bool {
+        self.outputs.iter().any(|a| {
+            other.outputs.iter().any(|b| {
+                let same = match (self.format.frame_extension(), other.format.frame_extension()) {
+                    // Two sequences of one format: the same folder, whatever their frames.
+                    (Some(x), Some(y)) => x == y && same_path(a, b),
+                    (Some(_), None) => self.writes(a, b),
+                    (None, _) => other.writes(b, a),
+                };
+                same || self.folders(a).any(|d| other.writes(b, d)) || other.folders(b).any(|d| self.writes(a, d))
+            })
+        })
+    }
+
+    /// Whether writing `output` writes the file `p`: a sequence writes only the frames in its
+    /// range, under the names its export makes.
+    fn writes(&self, output: &Path, p: &Path) -> bool {
+        let Some(ext) = self.format.frame_extension() else { return same_path(output, p) };
+        let number = p.file_name().and_then(|n| crate::vfs::exported_frame_number(&n.to_string_lossy(), ext));
+        p.parent().is_some_and(|d| same_path(d, output)) && number.is_some_and(|n| (self.first..self.first + self.frames).contains(&n))
+    }
+
+    /// The folders `output` needs: a file's, or a sequence's own, and each folder they are in.
+    fn folders<'a>(&self, output: &'a Path) -> std::path::Ancestors<'a> {
+        match self.format.frame_extension() {
+            Some(_) => output.ancestors(),
+            None => output.parent().unwrap_or(Path::new("")).ancestors(),
+        }
+    }
 }
 
 /// What one format writes: a file, or a folder's frames with one extension
@@ -312,39 +353,6 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
 pub enum Output {
     File(PathBuf),
     Frames { dir: PathBuf, ext: &'static str },
-}
-
-impl Output {
-    /// Whether writing both would write one file twice, or a file where the other needs a
-    /// folder (names compared as the case-insensitive file systems of Windows and macOS see them).
-    pub fn collides(&self, other: &Output) -> bool {
-        let same_file = match (self, other) {
-            (Output::File(a), Output::File(b)) => same_path(a, b),
-            (Output::Frames { dir: a, ext: x }, Output::Frames { dir: b, ext: y }) => same_path(a, b) && x.eq_ignore_ascii_case(y),
-            (Output::File(f), frames @ Output::Frames { .. }) | (frames @ Output::Frames { .. }, Output::File(f)) => frames.writes(f),
-        };
-        same_file || self.folders().any(|d| other.writes(d)) || other.folders().any(|d| self.writes(d))
-    }
-
-    /// Whether this writes the file `p`: a sequence writes only the names its export makes, for
-    /// any frame number (the range may change before a later publish).
-    fn writes(&self, p: &Path) -> bool {
-        match self {
-            Output::File(f) => same_path(f, p),
-            Output::Frames { dir, ext } => {
-                p.parent().is_some_and(|d| same_path(d, dir))
-                    && p.file_name().is_some_and(|n| crate::vfs::is_exported_frame_name(&n.to_string_lossy(), ext))
-            }
-        }
-    }
-
-    /// The folders this needs: a file's, or a sequence's folder, and each folder they are in.
-    fn folders(&self) -> std::path::Ancestors<'_> {
-        match self {
-            Output::File(f) => f.parent().unwrap_or(Path::new("")).ancestors(),
-            Output::Frames { dir, .. } => dir.ancestors(),
-        }
-    }
 }
 
 /// Whether `a` and `b` name one file on the case-insensitive file systems of Windows and macOS.

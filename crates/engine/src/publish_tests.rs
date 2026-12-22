@@ -296,6 +296,31 @@ fn only_names_the_export_writes_clash_with_a_sequence() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A still may take the name of a frame outside the sequence's range, before it or after it, as
+/// long as the range doesn't reach it.
+#[test]
+fn a_still_may_take_a_frame_name_outside_the_sequences_range() {
+    let (mut s, dir) = saved("range");
+    assert!(s.doc.frame_count() >= 3);
+    let both = json!({"formats": ["png_sequence", "png"], "confirm": true});
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "from": 1, "to": 1}));
+    let frames = dir.join("walk_frames");
+    for still in ["frame_00001.png", "frame_00003.png", "frame_00500.png"] {
+        run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": format!("{{name}}_frames/{still}")}));
+        let v = run(&mut s, "file.publish", both.clone());
+        assert_eq!(v["published"].as_u64(), Some(2), "{still}: {v}");
+        assert!(frames.join(still).is_file() && frames.join("frame_00002.png").is_file(), "{still}");
+    }
+    // The range reaches the still: from its first frame, from its last, and with no range set.
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_frames/frame_00002.png"}));
+    for (from, to) in [(json!(1), json!(1)), (json!(0), json!(1)), (json!(1), json!(2)), (Value::Null, Value::Null)] {
+        run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "from": from, "to": to}));
+        let e = s.execute("file.publish", &both).unwrap_err();
+        assert!(e.to_string().contains("would both use"), "{from} to {to}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a still published records can't stand for a sequence's frames, even when the still's
 /// name is the literal `frame_*.jpg` (a valid name outside Windows).
 #[cfg(unix)]
