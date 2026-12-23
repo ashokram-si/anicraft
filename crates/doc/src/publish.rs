@@ -392,15 +392,15 @@ pub const MAX_KEYFRAME_INTERVAL: u32 = 3_600;
 #[serde(default)]
 pub struct VideoEncoding {
     /// Constant quality: lower is better and bigger (0 to 51 for H.264, 0 to 63 for VP9).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "whole_or_none")]
     pub crf: Option<u32>,
     /// The video stream's bitrate limit, in kbit/s (sound comes on top). H.264 keeps to it over
     /// a two-second buffer, so it can briefly go above; VP9 aims to stay under it, and hard
     /// content can go above it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "whole_or_none")]
     pub max_bitrate: Option<u32>,
     /// The most frames from one keyframe to the next.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "whole_or_none")]
     pub keyframe_interval: Option<u32>,
     /// H.264 only.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known_or_none")]
@@ -430,6 +430,13 @@ impl Keyed for PixelFormat {
 /// encoder's choice, so the document and the presets that hold it still open.
 fn known_or_none<'de, D: serde::Deserializer<'de>, T: Keyed>(d: D) -> Result<Option<T>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.and_then(|k| T::from_key(&k)))
+}
+
+/// A number a setting can't hold (negative, a fraction, or above `u32`) reads as no setting too,
+/// so the file opens; [`VideoEncoding::sanitize`] then leaves out what is over a setting's limits.
+fn whole_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let whole = |n: &f64| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n);
+    Ok(Option::<f64>::deserialize(d)?.filter(whole).map(|n| n as u32))
 }
 
 /// Why encoder settings can't make a video ([`VideoEncoding::problem`]). The shell words each
@@ -753,6 +760,12 @@ mod tests {
         let mut q: PublishProfile = serde_json::from_str(r#"{"video": {"crf": 99, "max_bitrate": 1, "keyframe_interval": 0, "h264_profile": "high", "pixel_format": "yuv444p"}}"#).unwrap();
         q.sanitize();
         assert_eq!(q.video.encoding, VideoEncoding { pixel_format: Some(PixelFormat::Yuv444p), ..VideoEncoding::default() });
+        // So does one whose numbers no setting can hold: the other settings are kept.
+        for bad in [r#""crf": -1"#, r#""crf": 21.5"#, r#""max_bitrate": 4294967296"#, r#""keyframe_interval": -30"#, r#""crf": null"#] {
+            let text = format!(r#"{{"video": {{{bad}, "pixel_format": "yuv422p"}}}}"#);
+            let read: PublishProfile = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(read.video.encoding, VideoEncoding { pixel_format: Some(PixelFormat::Yuv422p), ..VideoEncoding::default() }, "{text}");
+        }
         let mut r: PublishProfile = serde_json::from_str(r#"{"video": {"output": "{name}.webm", "h264_profile": "main"}}"#).unwrap();
         r.sanitize();
         assert_eq!(r.video.encoding.h264_profile, Some(VideoProfile::Main));
