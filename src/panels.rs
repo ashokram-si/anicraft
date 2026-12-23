@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 // ----- tools --------------------------------------------------------------------------------
 
 /// The Lucide icon for a tool.
-fn tool_icon(tool: Tool) -> Icon {
+pub(crate) fn tool_icon(tool: Tool) -> Icon {
     match tool {
         Tool::Select => Icon::Select,
         Tool::Subselect => Icon::Subselect,
@@ -77,94 +77,57 @@ pub enum ToolFlow {
 }
 
 pub fn tools(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
+    let align = if flow == ToolFlow::Row { egui::RectAlign::BOTTOM_START } else { egui::RectAlign::RIGHT_START };
+    tools_aligned(app, ui, flow, align);
+}
+
+pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, align: egui::RectAlign) {
     let area = ui.max_rect();
-    // Scrolls (wheel, or Tab to a tool) when a large interface scale leaves too little room.
-    // The margin is inside the scroll area, so focus rings drawn around a tool are not clipped.
     let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+    let gap = ui.spacing().item_spacing;
+    // The magnet and colour wells sit outside the scrolling region.
+    let items = |app: &mut App, ui: &mut egui::Ui| {
+        let grouped: Vec<_> = crate::tool_flyouts::SLOTS.iter()
+            .filter_map(|slot| crate::tool_flyouts::button(app, ui, slot, area, align))
+            .collect();
+        if app.tool_flyout.is_open(ui.ctx()) {
+            // Let a new group take the next press without exposing the stage to it.
+            ui.memory_mut(|m| {
+                for rect in grouped {
+                    m.allow_presses_in(rect);
+                }
+            });
+        }
+    };
     match flow {
         ToolFlow::Column => {
-            egui::ScrollArea::vertical().id_salt("tools").scroll_bar_visibility(hidden).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| tool_items(app, ui, area, flow)));
+            let height = (ui.available_height() - 2.0 * (TOOL_BUTTON + gap.y) - 4.0).max(0.0);
+            egui::ScrollArea::vertical().id_salt("tools").max_height(height).scroll_bar_visibility(hidden).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| items(app, ui)));
             });
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| tool_footer(app, ui)));
         }
         ToolFlow::Row => {
-            egui::ScrollArea::horizontal().id_salt("tools_row").scroll_bar_visibility(hidden).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| tool_items(app, ui, area, flow)));
+            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - 4.0).max(0.0);
+            egui::ScrollArea::horizontal().id_salt("tools_row").max_width(width).scroll_bar_visibility(hidden).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| items(app, ui)));
             });
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| tool_footer(app, ui)));
         }
         ToolFlow::Grid => {
-            egui::ScrollArea::vertical().id_salt("tools_grid").auto_shrink([false, false]).show(ui, |ui| {
+            let height = (ui.available_height() - TOOL_BUTTON - gap.y - 4.0).max(0.0);
+            egui::ScrollArea::vertical().id_salt("tools_grid").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                    tool_items(app, ui, area, flow);
+                    items(app, ui);
                 });
             });
+            ui.horizontal(|ui| tool_footer(app, ui));
         }
     }
 }
 
-fn tool_items(app: &mut App, ui: &mut egui::Ui, area: Rect, flow: ToolFlow) {
-    for tool in Tool::ALL {
-        let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::click());
-        #[cfg(test)]
-        if tool == Tool::Hand {
-            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("test_hand_tool_rect"), rect));
-        }
-        let active = app.tool == tool;
-        // The active tool sits on a lighter gray block with a white icon; the rest are a
-        // step dimmer, so the one in hand stands out without colour.
-        let bg = if active {
-            T.active
-        } else if resp.hovered() {
-            T.header
-        } else {
-            Color32::TRANSPARENT
-        };
-        ui.painter().rect_filled(rect, T.rc(), bg);
-        let tint = if active { T.on_active } else if resp.hovered() { T.icon_hot } else { T.icon };
-        icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(TOOL_ICON, TOOL_ICON)), tool_icon(tool), tint);
-        // "Pen tool (P)": what the tooltip says first, and what a screen reader says.
-        let name = a11y::with_key(&tr!("{tool} tool", tool = crate::i18n::t(tool.label())), app.keymap.primary(crate::keymap::tool_id(tool)));
-        a11y::control(ui, &resp, Role::Button, &name, Some(active));
-        if active {
-            a11y::anchor(ui, a11y::Region::Tools, area, &resp);
-        }
-        // F1 over (or on) a tool's button: that tool's section of the guide (ADR 0096).
-        if resp.hovered() || resp.has_focus() {
-            crate::context_help::offer(app, ui.ctx(), crate::context_help::Subject::Tool(tool));
-        }
-        let resp = resp.on_hover_text(format!("{name}
-{}", crate::i18n::t(tool.hint())));
-        if resp.clicked() {
-            app.tool = tool;
-        }
-        // #457: the Hand tool's double-click uses the same fit as View > Fit in Window.
-        if tool == Tool::Hand && resp.double_clicked() {
-            app.view.fit = true;
-        }
-        // Animate: double-clicking the Eraser erases everything on the stage (it asks first).
-        if tool == Tool::Eraser && resp.double_clicked() {
-            crate::erasertool::erase_everything(app);
-        }
-        if matches!(tool, Tool::Width | Tool::Eraser | Tool::Line | Tool::Eyedropper) {
-            // Tool groups: select, draw by hand, shapes, view.
-            match flow {
-                ToolFlow::Column => {
-                    ui.add_space(3.0);
-                    let y = ui.cursor().top();
-                    ui.painter().line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, T.border));
-                    ui.add_space(4.0);
-                }
-                ToolFlow::Row => {
-                    ui.add_space(3.0);
-                    let x = ui.cursor().left();
-                    ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, T.border));
-                    ui.add_space(4.0);
-                }
-                ToolFlow::Grid => ui.add_space(6.0),
-            }
-        }
-    }
+fn tool_footer(app: &mut App, ui: &mut egui::Ui) {
     // Snap to Objects (Animate's magnet, ADR 0042): on, dragged points and selections snap
     // to points, lines and fill edges.
     let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::click());
@@ -187,7 +150,6 @@ Dragged points and selections snap to points, lines and fill edges within 10 pix
     if resp.clicked() {
         app.run("draw.snap_to_objects", json!({}));
     }
-    ui.add_space(if flow == ToolFlow::Grid { 6.0 } else { 10.0 });
     tool_swatches(app, ui);
 }
 
@@ -201,6 +163,8 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
     // The fill first, so the stroke's frame (on top) takes the clicks where they overlap.
     let fill_resp = ui.interact(back, ui.scope_id().with("tool_fill"), Sense::click());
     let stroke_resp = ui.interact(front, ui.scope_id().with("tool_stroke"), Sense::click());
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_toolbar_swatches"), (back, front)));
     let st = &app.s.style;
     let hot = |r: &egui::Response| if r.hovered() { T.selection } else { T.border };
     ui.painter().rect_filled(back, T.rc(), if st.use_fill { to_color32(st.fill) } else { T.field });
@@ -462,9 +426,6 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
             let clip = app.view.clip_to_stage;
             if crate::timeline::icon_button(ui, tr!("Clip content outside the stage"), Some(clip), Icon::ClipStage).clicked() {
                 app.view.clip_to_stage = !clip;
-            }
-            if ui.selectable_label(app.onion.ghosts, tr!("Onion skin")).clicked() {
-                crate::onion::toggle_ghosts(app);
             }
             let st = app.s.doc.stage;
             ui.label(text(Type::Data, format!("{} × {} px", st.width, st.height)).color(T.text_faint)); // i18n-exempt: stage size, numbers and a unit
@@ -1756,8 +1717,9 @@ fn text_path_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::El
     row_prose(ui, tr!("Shape"), |ui| {
         let on_tool = app.tool == crate::app::Tool::Subselect;
         let key = app.keymap.primary("tool.subselection").map(crate::platform::shortcut_label).unwrap_or_default();
-        if ui.selectable_label(on_tool, tr!("Edit Path")).on_hover_text(tr!("Reshape the path with the Subselection tool ({key}): drag its points and handles, double-click it to add a point; the text follows", key = key)).clicked() && !on_tool {
-            app.tool = crate::app::Tool::Subselect;
+        if ui.selectable_label(on_tool, tr!("Edit Path")).on_hover_text(tr!("Reshape the path with the Subselection tool ({key}): drag its points and handles, double-click it to add a point; the text follows", key = key)).clicked()
+            && !on_tool && app.choose_tool(crate::app::Tool::Subselect)
+        {
             app.status_ok(tr!("Drag the path's points to reshape it; the text follows."));
         }
     });
@@ -1938,11 +1900,7 @@ pub fn sync_filter_presets(app: &mut App) {
     }
     app.prefs.filter_presets = app.s.filter_presets.clone();
     app.prefs.filter_presets_hidden = app.s.filter_presets.hidden().to_vec();
-    if app.shot.is_none()
-        && let Err(e) = app.prefs.save()
-    {
-        app.status_err(tr!("Could not save preferences: {e}", e = e));
-    }
+    app.save_prefs();
 }
 
 /// What the filter list was asked to do this frame (done after drawing it), each one command.
@@ -3006,7 +2964,7 @@ fn bone_props(app: &mut App, ui: &mut egui::Ui, id: anicraft_engine::doc::BoneId
     ui.horizontal_wrapped(|ui| {
         if skin.is_some() {
             if ui.button(tr!("Bind Tool")).named(tr!("Bind tool")).on_hover_text(tr!("Choose which points of the shape follow this bone")).clicked() {
-                app.tool = crate::app::Tool::Bind;
+                app.choose_tool(crate::app::Tool::Bind);
             }
             if ui.button(tr!("Rebind All")).named(tr!("Rebind all points")).on_hover_text(tr!("Binds every point of the shape to its nearest bones again, dropping changes made with the Bind tool")).clicked() {
                 app.run("bone.bind", json!({"bone": id.0, "mode": "auto"}));
@@ -3455,6 +3413,68 @@ pub(crate) fn stroke_only(tool: Tool) -> bool {
     matches!(tool, Tool::InkBottle | Tool::PaintBrush | Tool::Pencil | Tool::Line)
 }
 
+/// The fill swatch of a tool's options, and the one edit path every Fill row shares (ADR 0074):
+/// a solid colour or None is written into `st` here; a type, stops or bitmap comes back for
+/// `colour_panel::apply_set`, which the caller runs once `st` is in the app's style. `fills`: the
+/// tool always fills (the Paint Bucket and the Brush), so the swatch shows its paint whatever
+/// `use_fill` says and None is not theirs to choose.
+pub(crate) fn fill_swatch(ui: &mut egui::Ui, st: &mut anicraft_engine::ToolStyle, bitmaps: &[(u64, String)], fills: bool) -> Option<crate::colour_panel::FillEdit> {
+    // What new shapes, the Paint Bucket and the Brush pour, in the one colour picker with the
+    // fill's type.
+    let paint = st.fill_paint();
+    let shown = (st.use_fill || fills).then_some(&paint);
+    let (r, edit) = crate::colour_panel::swatch(ui, shown, bitmaps);
+    let r = r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
+    // The colour well has no text of its own: its value says what it holds, No fill included.
+    let value = fill_value(shown);
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_value(value.as_str()));
+    a11y::focus_ring(ui, &r);
+    let set = settle_fill_edit(st, edit, fills);
+    if let Some(what) = fill_kind_label(st.fill_paint.as_ref()) {
+        ui.label(text(Type::Caption, what))
+            .on_hover_text(tr!("Set in the colour picker or picked with the Eyedropper. Choose Solid in the picker to fill with a colour again."));
+    }
+    set
+}
+
+/// What the fill swatch holds, for assistive technology: No fill, or the kind of paint it shows.
+fn fill_value(paint: Option<&Paint>) -> String {
+    match paint {
+        None => tr!("No fill").to_string(),
+        Some(Paint::Solid(c)) => tr!("Solid colour {hex}", hex = c.to_hex_alpha()),
+        Some(Paint::Linear { .. }) => tr!("Linear gradient").to_string(),
+        Some(Paint::Radial { .. }) => tr!("Radial gradient").to_string(),
+        Some(Paint::Bitmap { .. }) => tr!("Bitmap fill").to_string(),
+    }
+}
+
+/// Applies a Fill row's edit to `st`: a solid colour or None is written here, and a type, stops
+/// or bitmap is returned for `colour_panel::apply_set`. None (true) keeps the paint, so the Fill
+/// checkbox restores it. A solid picked from None (false) replaces a kept gradient or bitmap with
+/// the colour the swatch held; it does not bring the gradient back.
+fn settle_fill_edit(
+    st: &mut anicraft_engine::ToolStyle,
+    edit: Option<crate::colour_panel::FillEdit>,
+    fills: bool,
+) -> Option<crate::colour_panel::FillEdit> {
+    match edit {
+        Some(crate::colour_panel::FillEdit::Solid(p)) => {
+            st.set_fill_color(Rgba::new(f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0, f32::from(p[3]) / 255.0));
+            st.use_fill = true;
+            None
+        }
+        Some(crate::colour_panel::FillEdit::None(n)) => {
+            if !n {
+                let held = st.fill;
+                st.set_fill_color(held);
+            }
+            st.use_fill = !n || fills;
+            None
+        }
+        other => other,
+    }
+}
+
 fn tool_props(app: &mut App, ui: &mut egui::Ui) {
     if app.tool == Tool::Eraser {
         eraser_props(app, ui);
@@ -3482,22 +3502,7 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
         let bitmaps = crate::colour_panel::bitmaps(app);
         let mut set = None;
         row(ui, tr!("Fill"), |ui| {
-            // The fill swatch: what new shapes, the Paint Bucket and the Brush pour, in the one
-            // colour picker with the fill's type (ADR 0074).
-            let paint = st.fill_paint();
-            let (r, edit) = crate::colour_panel::swatch(ui, (st.use_fill || fills).then_some(&paint), &bitmaps);
-            r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
-            match edit {
-                Some(crate::colour_panel::FillEdit::Solid(p)) => {
-                    st.set_fill_color(Rgba::new(f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0, f32::from(p[3]) / 255.0));
-                    st.use_fill = true;
-                }
-                Some(crate::colour_panel::FillEdit::None(n)) => st.use_fill = !n || fills,
-                other => set = other,
-            }
-            if let Some(what) = fill_kind_label(st.fill_paint.as_ref()) {
-                ui.label(text(Type::Caption, what)).on_hover_text(tr!("Set in the colour picker or picked with the Eyedropper. Choose Solid in the picker to fill with a colour again."));
-            }
+            set = fill_swatch(ui, &mut st, &bitmaps, fills);
             if !fills {
                 crate::theme::checkbox(ui, &mut st.use_fill, "").named(tr!("Fill")).on_hover_text(tr!("Fill on/off"));
             }
@@ -4570,5 +4575,33 @@ mod tests {
         app.run("paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]})).expect("gradient fill");
         let nodes = settle(&ctx, &mut app);
         assert!(slider_node(&nodes).is_none(), "no Fill alpha slider for a gradient fill");
+    }
+
+    /// Gradient, then None, then Solid: the Solid is the colour the swatch held, not the gradient
+    /// the Fill checkbox would restore. None alone keeps the gradient for that checkbox.
+    #[test]
+    fn a_solid_picked_after_no_fill_replaces_the_gradient_it_kept() {
+        let mut s = anicraft_engine::Session::default();
+        s.execute("paint.set_fill", &json!({"type": "linear", "selection": false})).unwrap_or_else(|e| panic!("paint.set_fill: {e}"));
+        let mut st = s.style.clone();
+        assert!(matches!(st.fill_paint(), Paint::Linear { .. }));
+
+        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(true)), false).is_none());
+        assert!(!st.use_fill && matches!(st.fill_paint, Some(Paint::Linear { .. })), "None keeps the gradient for the checkbox");
+
+        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(false)), false).is_none());
+        assert!(st.use_fill, "a solid turns the fill on");
+        assert!(matches!(st.fill_paint(), Paint::Solid(_)) && st.fill_paint.is_none(), "a solid replaces the kept gradient");
+    }
+
+    /// The swatch's value tells No fill apart from a solid and from a gradient.
+    #[test]
+    fn the_fill_swatch_value_tells_no_fill_from_each_paint() {
+        let mut s = anicraft_engine::Session::default();
+        let solid = fill_value(Some(&s.style.fill_paint()));
+        s.execute("paint.set_fill", &json!({"type": "linear", "selection": false})).unwrap_or_else(|e| panic!("paint.set_fill: {e}"));
+        let gradient = fill_value(Some(&s.style.fill_paint()));
+        let none = fill_value(None);
+        assert!(none != solid && solid != gradient && none != gradient);
     }
 }
