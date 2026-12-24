@@ -261,13 +261,14 @@ fn sanitize_repairs_hostile_mixed_armatures() {
 #[test]
 fn copies_with_fresh_ids_keep_their_skins() {
     use crate::{Keyframe, Layer, LayerId, LayerKind, Timeline};
-    let (arm, els) = rig();
+    let (was, els) = rig();
     let mut l = Layer::new(LayerId(1), "rig");
     l.kind = LayerKind::Armature;
-    l.armature = Some(Arc::new(arm));
+    l.armature = Some(Arc::new(was.clone()));
     l.keyframes = vec![Arc::new({
         let mut k = Keyframe::new(0, 5);
         k.elements = els;
+        k.pose.set(SPINE2, FRAC_PI_2);
         k
     })];
     let mut next = 1000u64;
@@ -280,14 +281,16 @@ fn copies_with_fresh_ids_keep_their_skins() {
     let ids: Vec<ElementId> = l.keyframes[0].elements.iter().map(|e| e.id).collect();
     assert!(ids.iter().all(|e| e.0 > 1000));
     assert_eq!(arm.skins.iter().map(|k| k.shape).collect::<Vec<_>>(), vec![ids[0], ids[2]], "each skin follows its shape's new id");
-    assert_eq!(arm.bone(SPINE1).and_then(|b| b.shape), Some(ids[0]));
-    assert_eq!(arm.bone(TIP).map(|b| (b.shape, b.parent)), Some((Some(ids[2]), ids[2])));
+    // The bones, and the joints of those inside shapes, are the copy's own too.
+    let new = |id| was.bones.iter().zip(&arm.bones).find(|(b, _)| b.id == id).map(|(_, b)| b).unwrap();
+    assert!(arm.bones.iter().all(|b| b.id.0 > 1000 && b.child.0 > 1000 && b.parent.0 > 1000));
+    assert_eq!(new(SPINE1).shape, Some(ids[0]));
+    assert_eq!((new(TIP).shape, new(TIP).parent), (Some(ids[2]), ids[2]));
     let mut fixed = (**arm).clone();
     assert!(!fixed.sanitize(), "the copy is a sound armature");
-    let mut pose = Pose::default();
-    pose.set(SPINE2, FRAC_PI_2);
+    assert_eq!(l.keyframes[0].pose.angle(new(SPINE2).id), FRAC_PI_2, "the pose goes by the new ids");
     let mut posed = l.keyframes[0].elements.clone();
-    assert!(apply(arm, &mut posed, &pose));
+    assert!(apply(arm, &mut posed, &l.keyframes[0].pose));
     assert_ne!(path_of(&posed[0]), path_of(&l.keyframes[0].elements[0]), "the copy's body still bends");
 }
 

@@ -1,0 +1,251 @@
+//! Copy, Paste and Duplicate Layers (#979): what a copy keeps, where it lands, and the Library
+//! items it takes into another document.
+
+use crate::Session;
+use anicraft_doc::{LayerId, LayerKind, MAX_LAYER_DEPTH};
+use anicraft_geom::Affine;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+fn made(v: &Value) -> LayerId {
+    LayerId(v["layer"].as_u64().unwrap())
+}
+
+fn new_layer(s: &mut Session, name: &str) -> LayerId {
+    made(&run(s, "layer.new", json!({"name": name})))
+}
+
+fn new_folder(s: &mut Session, name: &str) -> LayerId {
+    made(&run(s, "layer.new_folder", json!({"name": name})))
+}
+
+/// The stack top down, each name indented by a dot per level of nesting.
+fn stack(s: &Session) -> Vec<String> {
+    let tl = s.timeline();
+    (0..tl.layers.len()).map(|i| format!("{}{}", ".".repeat(tl.depth(i)), tl.layers[i].name)).collect()
+}
+
+/// Plain layers, top down: C, B, A.
+fn three() -> (Session, [LayerId; 3]) {
+    let mut s = Session::default();
+    let a = s.layer;
+    run(&mut s, "layer.rename", json!({"name": "A"}));
+    let b = new_layer(&mut s, "B");
+    let c = new_layer(&mut s, "C");
+    (s, [a, b, c])
+}
+
+/// A 40 × 40 box on `layer` with its corner at `x`, 100.
+fn draw_box(s: &mut Session, layer: LayerId, x: f32) {
+    run(s, "layer.select", json!({"layer": layer.0}));
+    run(s, "draw.rect", json!({"x": x, "y": 100, "w": 40, "h": 40, "object": true}));
+}
+
+/// Where the artwork of `layer` shows on the stage at `frame`.
+fn shown(s: &Session, layer: LayerId, frame: u32) -> Affine {
+    let l = s.timeline().layer(layer).unwrap();
+    let k = &l.keyframes[l.keyframe_index_at(frame).unwrap()];
+    s.timeline().rig_space(layer, frame, s.doc.stage.fps).mul(&k.elements[0].transform)
+}
+
+fn unique_ids(s: &Session) {
+    let layers: Vec<LayerId> = s.timeline().layers.iter().map(|l| l.id).collect();
+    assert_eq!(layers.iter().collect::<HashSet<_>>().len(), layers.len(), "layer ids");
+    let mut owner = std::collections::HashMap::new();
+    for l in &s.timeline().layers {
+        for e in l.keyframes.iter().flat_map(|k| &k.elements) {
+            assert_eq!(*owner.entry(e.id).or_insert(l.id), l.id, "an element id on two layers");
+        }
+    }
+}
+
+#[test]
+fn duplicated_layers_keep_their_frames_and_land_together_in_one_undo_step() {
+    let (mut s, [a, _, c]) = three();
+    draw_box(&mut s, a, 10.0);
+    run(&mut s, "timeline.insert_keyframe", json!({"frame": 9}));
+    run(&mut s, "timeline.create_tween", json!({"frame": 0}));
+    run(&mut s, "timeline.set_label", json!({"frame": 9, "label": "end"}));
+    run(&mut s, "layer.toggle_lock", json!({"layer": c.0}));
+    let before = s.doc.clone();
+    let v = run(&mut s, "layer.duplicate", json!({"layers": [a.0, c.0]}));
+    assert_eq!(stack(&s), ["C", "A", "C", "B", "A"]);
+    unique_ids(&s);
+    assert_eq!(
+        s.picked_layers().iter().map(|l| l.0).collect::<Vec<_>>(),
+        v["layers"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>(),
+        "the copies are selected"
+    );
+    let tl = s.timeline();
+    assert!(tl.layers[0].locked);
+    let (copy, was) = (&tl.layers[1], tl.layer(a).unwrap());
+    assert_eq!(
+        copy.keyframes.iter().map(|k| (k.start, k.duration, k.label.clone(), k.tween.clone())).collect::<Vec<_>>(),
+        was.keyframes.iter().map(|k| (k.start, k.duration, k.label.clone(), k.tween.clone())).collect::<Vec<_>>()
+    );
+    let ids: HashSet<_> = copy.keyframes.iter().map(|k| k.elements[0].id).collect();
+    assert_eq!(ids.len(), 1, "one id across the keyframes, so the tween still pairs them");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.scenes, before.scenes);
+}
+
+#[test]
+fn a_folder_goes_with_everything_in_it() {
+    let (mut s, [a, b, _]) = three();
+    let outer = new_folder(&mut s, "Outer");
+    let inner = new_folder(&mut s, "Inner");
+    run(&mut s, "layer.move", json!({"layer": inner.0, "into": outer.0}));
+    run(&mut s, "layer.move", json!({"layer": b.0, "into": inner.0}));
+    assert_eq!(stack(&s), ["Outer", ".Inner", "..B", "C", "A"]);
+    // Something in it selected as well is copied once.
+    assert_eq!(run(&mut s, "layer.copy", json!({"layers": [outer.0, b.0]}))["copied"], 3);
+    let v = run(&mut s, "layer.paste", json!({"layer": a.0}));
+    assert_eq!(v["count"], 3);
+    assert_eq!(stack(&s), ["Outer", ".Inner", "..B", "C", "Outer", ".Inner", "..B", "A"]);
+    unique_ids(&s);
+    // Pasted beside a layer in a folder, it goes in that folder.
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    run(&mut s, "layer.paste", json!({"layer": b.0}));
+    assert_eq!(stack(&s)[..4], ["Outer", ".Inner", "..A", "..B"]);
+}
+
+#[test]
+fn copies_of_layers_in_different_folders_stay_in_them() {
+    let (mut s, [a, b, c]) = three();
+    let f = new_folder(&mut s, "F");
+    run(&mut s, "layer.move", json!({"layers": [b.0, c.0], "into": f.0}));
+    assert_eq!(stack(&s), ["F", ".C", ".B", "A"]);
+    run(&mut s, "layer.duplicate", json!({"layers": [a.0, b.0, c.0]}));
+    assert_eq!(stack(&s), ["F", ".C", ".B", ".C", ".B", "A", "A"]);
+}
+
+#[test]
+fn a_copied_mask_masks_the_copies_and_never_lands_under_another_mask() {
+    let (mut s, [_, b, c]) = three();
+    run(&mut s, "layer.toggle_mask", json!({"layer": c.0}));
+    assert_eq!(stack(&s), ["C", ".B", "A"]);
+    run(&mut s, "layer.copy", json!({"layers": [c.0, b.0]}));
+    run(&mut s, "layer.paste", json!({"layer": b.0}));
+    assert_eq!(stack(&s), ["C", ".B", "C", ".B", "A"]);
+    let tl = s.timeline();
+    assert_eq!((tl.layers[0].kind, tl.layers[1].parent), (LayerKind::Mask, Some(tl.layers[0].id)));
+    assert_eq!(tl.layer(b).unwrap().parent, Some(c), "the first mask keeps its own");
+    // Without its mask, a copy joins the mask it lands under.
+    run(&mut s, "layer.duplicate", json!({"layer": b.0}));
+    assert_eq!(stack(&s), ["C", ".B", "C", ".B", ".B", "A"]);
+}
+
+#[test]
+fn a_copied_layer_follows_the_copy_of_its_parent_or_else_the_parent_itself() {
+    let (mut s, [arm, hand, _]) = three();
+    draw_box(&mut s, arm, 100.0);
+    draw_box(&mut s, hand, 200.0);
+    run(&mut s, "layer.set_parent", json!({"layer": hand.0, "parent": arm.0}));
+    run(&mut s, "layer.duplicate", json!({"layers": [arm.0, hand.0]}));
+    let copies = s.picked_layers();
+    assert_eq!(s.timeline().layer(copies[0]).unwrap().rig_parent, Some(copies[1]));
+    run(&mut s, "layer.duplicate", json!({"layer": hand.0}));
+    assert_eq!(s.timeline().layer(s.layer).unwrap().rig_parent, Some(arm));
+}
+
+#[test]
+fn a_layer_pasted_without_its_parent_stays_where_it_showed() {
+    let (mut s, [arm, hand, _]) = three();
+    draw_box(&mut s, arm, 100.0);
+    draw_box(&mut s, hand, 200.0);
+    run(&mut s, "layer.set_parent", json!({"layer": hand.0, "parent": arm.0}));
+    run(&mut s, "layer.select", json!({"layer": arm.0, "select": true}));
+    run(&mut s, "element.set_transform", json!({"rotation": 30, "x": 150}));
+    let want = shown(&s, hand, 0);
+    assert_ne!(want, s.timeline().layer(hand).unwrap().keyframes[0].elements[0].transform, "the parent moves it");
+    run(&mut s, "layer.copy", json!({"layer": hand.0}));
+    let mut other = Session::default();
+    other.take_shared(&mut s);
+    let id = made(&run(&mut other, "layer.paste", json!({})));
+    assert_eq!(other.timeline().layer(id).unwrap().rig_parent, None);
+    assert_eq!(shown(&other, id, 0), want);
+    // The same when the parent is still there but can't lead any more.
+    s.take_shared(&mut other);
+    run(&mut s, "layer.set_type", json!({"layer": arm.0, "type": "guide"}));
+    let id = made(&run(&mut s, "layer.paste", json!({"layer": hand.0})));
+    assert_eq!(s.timeline().layer(id).unwrap().rig_parent, None);
+    assert_eq!(shown(&s, id, 0), want);
+}
+
+/// Bone commands go by the bone's id alone, so a copy with the same ids would take the poses
+/// meant for the original.
+#[test]
+fn a_copied_armature_has_its_own_bones() {
+    let (mut s, bone, _) = crate::tests_bone::rigged();
+    let original = s.layer;
+    let hand = |s: &Session, l: LayerId| {
+        let (_, els) = anicraft_doc::evaluate_layer_elements(s.timeline().layer(l).unwrap(), 0).unwrap();
+        els[2].transform
+    };
+    run(&mut s, "bone.pose", json!({"bone": bone, "angle": 20}));
+    let before = hand(&s, original);
+    let copy = made(&run(&mut s, "layer.duplicate", json!({"layer": original.0})));
+    assert_eq!(hand(&s, copy), before, "the pose is copied");
+    run(&mut s, "bone.pose", json!({"bone": bone, "angle": 60}));
+    assert_ne!(hand(&s, original), before);
+    assert_eq!(hand(&s, copy), before, "the copy keeps its pose");
+}
+
+#[test]
+fn layers_take_their_library_items_into_another_document_but_not_into_themselves() {
+    let (mut s, [a, _, _]) = three();
+    draw_box(&mut s, a, 10.0);
+    run(&mut s, "edit.select_all", json!({}));
+    let sym = run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}));
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    let mut other = Session::default();
+    other.take_shared(&mut s);
+    run(&mut other, "layer.paste", json!({}));
+    assert_eq!(other.doc.library.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Box"]);
+    assert_eq!(anicraft_doc::evaluate(&other.doc, 0).items.len(), 1);
+    // New and Open keep what was copied, as they keep copied artwork.
+    run(&mut other, "file.new", json!({"confirm": true}));
+    run(&mut other, "layer.paste", json!({}));
+    assert_eq!(other.doc.library.len(), 1);
+    // Back in the first document, inside the symbol the layer shows.
+    s.take_shared(&mut other);
+    run(&mut s, "symbol.edit", json!({"symbol": sym["symbol"]}));
+    let before = s.doc.clone();
+    let err = s.execute("layer.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("inside itself"), "{err}");
+    assert_eq!(s.doc, before);
+}
+
+#[test]
+fn copies_that_cannot_land_are_refused_and_change_nothing() {
+    let mut s = Session::default();
+    assert!(s.execute("layer.paste", &json!({})).is_err(), "nothing copied yet");
+    let bottom = s.layer;
+    // Folders one inside the next, as deep as they go.
+    let mut into = new_folder(&mut s, "F");
+    let top = into;
+    for _ in 2..MAX_LAYER_DEPTH {
+        let f = new_folder(&mut s, "F");
+        run(&mut s, "layer.move", json!({"layer": f.0, "into": into.0}));
+        into = f;
+    }
+    run(&mut s, "layer.move", json!({"layer": bottom.0, "into": into.0}));
+    // A layer from the deepest folder fits beside itself.
+    run(&mut s, "layer.copy", json!({"layer": bottom.0}));
+    let id = made(&run(&mut s, "layer.paste", json!({"layer": bottom.0})));
+    assert_eq!(s.timeline().layer(id).unwrap().parent, Some(into));
+    run(&mut s, "layer.copy", json!({"layer": top.0}));
+    let before = s.doc.clone();
+    let err = s.execute("layer.paste", &json!({"layer": bottom.0})).unwrap_err().to_string();
+    assert!(err.contains("deep"), "{err}");
+    assert_eq!(s.doc, before);
+    run(&mut s, "camera.add", json!({}));
+    let camera = s.timeline().layers[0].id;
+    assert!(s.execute("layer.duplicate", &json!({"layer": camera.0})).is_err());
+    // With other layers, the camera is left out.
+    assert_eq!(run(&mut s, "layer.copy", json!({"layers": [camera.0, bottom.0]}))["copied"], 1);
+}

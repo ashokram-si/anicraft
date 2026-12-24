@@ -4091,6 +4091,9 @@ impl App {
                 Some(n) => self.status_ok(trn!("Deleted {n} layer — {undo} to undo", "Deleted {n} layers — {undo} to undo", n, undo = self.undo_key())),
                 None => self.status_ok(tr!("Deleted layer — {undo} to undo", undo = self.undo_key())),
             },
+            "layer.copy" => self.status_ok(trn!("Copied {n} layer", "Copied {n} layers", v["copied"].as_u64().unwrap_or(0))),
+            "layer.paste" => self.status_ok(trn!("Pasted {n} layer — {undo} to undo", "Pasted {n} layers — {undo} to undo", v["count"].as_u64().unwrap_or(0), undo = self.undo_key())),
+            "layer.duplicate" => self.status_ok(trn!("Duplicated {n} layer — {undo} to undo", "Duplicated {n} layers — {undo} to undo", v["count"].as_u64().unwrap_or(0), undo = self.undo_key())),
             "layer.new_folder" => {
                 if let Some(n) = v["wrapped"].as_u64() {
                     self.status_ok(trn!("Put {n} layer in a new folder — {undo} to undo", "Put {n} layers in a new folder — {undo} to undo", n, undo = self.undo_key()));

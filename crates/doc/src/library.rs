@@ -5,7 +5,7 @@
 //! or renaming a folder touches one small table, never a symbol's timeline, and documents from
 //! before folders open with every item at the top level.
 
-use crate::{BitmapId, DataId, Document, ElementId, ElementKind, LayerId, Paint, SoundId, Symbol, SymbolId, Timeline};
+use crate::{BitmapId, BoneId, DataId, Document, ElementId, ElementKind, LayerId, Paint, SoundId, Symbol, SymbolId, Timeline};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -512,8 +512,8 @@ fn visit_refs_in(tl: &Timeline, f: &mut impl FnMut(LibraryItem), depth: usize) {
 }
 
 /// `tl` with new layer and element ids from `alloc`, every reference to them (layer parents,
-/// motion tween targets, bone ends) following. An element keeps one id across keyframes, as
-/// tweens need.
+/// the layers they are parented to, motion tween targets, bone ends) following. An element
+/// keeps one id across keyframes, as tweens need.
 pub fn fresh_ids(tl: &Timeline, alloc: &mut dyn FnMut() -> u64) -> Timeline {
     let mut layers: HashMap<LayerId, LayerId> = HashMap::new();
     let mut elements: HashMap<ElementId, ElementId> = HashMap::new();
@@ -524,6 +524,10 @@ pub fn fresh_ids(tl: &Timeline, alloc: &mut dyn FnMut() -> u64) -> Timeline {
                 elements.entry(e.id).or_insert_with(|| ElementId(alloc()));
             }
         }
+        // The joint nodes of bones inside shapes: ids that no element has.
+        for b in l.armature.iter().flat_map(|a| &a.bones).filter(|b| b.shape.is_some()) {
+            elements.entry(b.child).or_insert_with(|| ElementId(alloc()));
+        }
     }
     let el = |id: ElementId| elements.get(&id).copied().unwrap_or(id);
     let out = tl
@@ -533,9 +537,20 @@ pub fn fresh_ids(tl: &Timeline, alloc: &mut dyn FnMut() -> u64) -> Timeline {
             let mut l = (**l).clone();
             l.id = layers.get(&l.id).copied().unwrap_or(l.id);
             l.parent = l.parent.map(|p| layers.get(&p).copied().unwrap_or(p));
+            l.rig_parent = l.rig_parent.map(|p| layers.get(&p).copied().unwrap_or(p));
             if let Some(a) = &mut l.armature {
                 let a = Arc::make_mut(a);
+                // A bone's id is its own in the whole document; poses and skins go by it.
+                let bones: HashMap<BoneId, BoneId> = a.bones.iter().map(|b| (b.id, BoneId(alloc()))).collect();
+                let bone = |id: BoneId| bones.get(&id).copied().unwrap_or(id);
+                for j in l.keyframes.iter_mut().filter(|k| !k.pose.is_empty()).flat_map(|k| &mut Arc::make_mut(k).pose.0) {
+                    j.bone = bone(j.bone);
+                }
+                for i in a.skins.iter_mut().flat_map(|k| &mut k.points).flat_map(|p| &mut p.bones) {
+                    i.0 = bone(i.0);
+                }
                 for b in &mut a.bones {
+                    b.id = bone(b.id);
                     b.parent = el(b.parent);
                     b.child = el(b.child);
                     b.shape = b.shape.map(el);

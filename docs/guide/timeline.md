@@ -62,10 +62,28 @@ The selected layers are highlighted. Together they can be:
 * **put in a new folder**: click the folder button under the list (or **Insert › Timeline › New
   Folder**). The folder appears where the top one was, with the selected layers in it;
 * **deleted**: the delete button and **Modify › Timeline › Delete Layer** take them all, after
-  asking once if they hold artwork.
+  asking once if they hold artwork;
+* **copied or duplicated**: see [below](#copy-paste-and-duplicate-layers).
 
 Each of these is one undo step. The eye, the padlock and the other buttons on a row still act
 on that row alone, and the up and down buttons move the active layer.
+
+### Copy, paste and duplicate layers
+
+Right-click a layer, or use **Edit › Timeline**:
+
+* **Copy Layers** copies the selected layers whole: every frame with its artwork, tweens, labels
+  and sounds, and the layer's own settings. A folder goes with everything in it.
+* **Paste Layers** puts them above the active layer, in the same folder. It works in another
+  scene, inside a symbol and in another document, where the symbols, bitmaps and sounds they
+  use come along.
+* **Duplicate Layers** does both at once, and leaves what you copied before as it was. Copies
+  stay in the folder of the layer they were made from.
+
+The copies keep their names and the order they had. Artwork on a copy is its own, so you can
+change it without touching the original; symbols on it are still instances of the same Library
+symbol. To copy a mask with the layers it masks, select them all: the copied mask then masks the
+copies. The same goes for guides and for [layer parenting](#layer-parenting).
 
 ### Show, lock and outline
 
