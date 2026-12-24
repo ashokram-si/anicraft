@@ -58,7 +58,7 @@ pub struct LayerClipboard {
     /// Where a layer's own space was on the stage, for each one that followed a layer that wasn't
     /// copied with it.
     spaces: Vec<(LayerId, Affine)>,
-    carried: crate::transfer::Carried,
+    pub(crate) carried: crate::transfer::Carried,
 }
 
 /// The layers a copy takes, top to bottom: the targets, and everything in the folders among them.
@@ -113,8 +113,10 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::State("no layers have been copied".into()));
     }
     let here = clip.carried.origin == s.origin;
-    // (Symbols from another document come in as new ones: they can't hold the open one.)
-    if here && clip.carried.symbols.iter().any(|x| crate::editing::would_nest(s, x.id)) {
+    if clip.carried.cut && !here {
+        return Err(EngineError::State("these layers use too many Library items to paste into another document".into()));
+    }
+    if crate::transfer::would_nest(s, &clip.carried) {
         return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
     }
     check_room(s, clip.layers.len())?;
@@ -137,11 +139,8 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 l.place_all(space);
             }
         }
-        if is_head(l) {
-            l.parent = parent;
-        }
     }
-    land(s, layers, |_| Some(at))
+    land(s, layers, |_| Some((at, parent)))
 }
 
 /// Where layers pasted at `beside` go: the row, and the folder, mask or guide they join. They
@@ -186,12 +185,14 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push((l.parent, i));
         }
     }
-    land(s, layers, |l| rows.iter().find(|(parent, _)| *parent == l.parent).map(|(_, i)| *i))
+    land(s, layers, |l| rows.iter().find(|(parent, _)| *parent == l.parent).map(|(parent, i)| (*i, *parent)))
 }
 
-/// Puts copies of `layers` into the timeline and selects them. `row` says where one that isn't
-/// inside another of them goes; those with the same row land together, in the order they have.
-fn land(s: &mut Session, layers: Vec<Arc<Layer>>, row: impl Fn(&Layer) -> Option<usize>) -> Result<Value> {
+/// Puts copies of `layers` into the timeline and selects them. `place` says where one that isn't
+/// inside another of them goes: the row, and what it joins there (an id of this timeline, so it is
+/// set once the copies have their own). Those with the same row land together, in the order they
+/// have.
+fn land(s: &mut Session, layers: Vec<Arc<Layer>>, place: impl Fn(&Layer) -> Option<(usize, Option<LayerId>)>) -> Result<Value> {
     let copied = ids(&layers);
     let count = layers.len();
     let old = Timeline { layers };
@@ -200,9 +201,10 @@ fn land(s: &mut Session, layers: Vec<Arc<Layer>>, row: impl Fn(&Layer) -> Option
     let mut runs: Vec<(usize, Vec<Arc<Layer>>)> = Vec::new();
     // The run the layer above went to: what is inside it follows.
     let mut run = 0;
-    for (was, new) in old.layers.iter().zip(fresh.layers) {
+    for (was, mut new) in old.layers.iter().zip(fresh.layers) {
         if was.parent.is_none_or(|x| !copied.contains(&x)) {
-            let at = row(was).ok_or_else(|| EngineError::State("no layer to copy".into()))?;
+            let (at, parent) = place(was).ok_or_else(|| EngineError::State("no layer to copy".into()))?;
+            Arc::make_mut(&mut new).parent = parent;
             run = runs.iter().position(|(r, _)| *r == at).unwrap_or_else(|| {
                 runs.push((at, Vec::new()));
                 runs.len() - 1

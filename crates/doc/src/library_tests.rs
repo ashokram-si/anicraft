@@ -193,3 +193,18 @@ fn folder_contents_reach_every_depth() {
     assert!(d.library_children(None).starts_with(&[LibraryEntry::Folder(a), LibraryEntry::Folder(c)]));
     assert!(!d.library_children(None).contains(&LibraryEntry::Item(ball)));
 }
+
+/// A reference video's id names its placeholder and its pictures: two layers with the same one
+/// would show each other's.
+#[test]
+fn a_copied_reference_video_has_its_own_id() {
+    let mut d = Document::default();
+    let video = |id| crate::video::VideoRef { id: ElementId(id), path: "walk.mp4".into(), width: 640, height: 360, transform: Default::default(), start: 0, offset: 0.0, duration: 2.0 };
+    let mut l = Layer::new(LayerId(d.alloc_id()), "Walk");
+    l.video = Some(Arc::new(video(d.alloc_id())));
+    let was = Timeline { layers: vec![Arc::new(l)] };
+    let copy = fresh_ids(&was, &mut || d.alloc_id());
+    let (a, b) = (was.layers[0].video.as_ref().unwrap(), copy.layers[0].video.as_ref().unwrap());
+    assert_ne!(a.id, b.id);
+    assert_eq!(**b, video(b.id.0), "the rest is the same");
+}

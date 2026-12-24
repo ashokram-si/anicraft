@@ -65,7 +65,7 @@ The selected layers are highlighted. Together they can be:
   asking once if they hold artwork;
 * **copied or duplicated**: see [below](#copy-paste-and-duplicate-layers).
 
-Each of these is one undo step. The eye, the padlock and the other buttons on a row still act
+Each of these is one undo step, except copying, which changes nothing. The eye, the padlock and the other buttons on a row still act
 on that row alone, and the up and down buttons move the active layer.
 
 ### Copy, paste and duplicate layers

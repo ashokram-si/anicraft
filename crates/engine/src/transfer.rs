@@ -34,9 +34,13 @@ const MAX_REMEMBERED: usize = 4096;
 pub struct Carried {
     /// [`Session::origin`] of the document the copy was made in.
     pub origin: u64,
+    /// The symbols the artwork itself places, not what they hold.
+    placed: Vec<SymbolId>,
     pub symbols: Vec<Arc<Symbol>>,
     pub bitmaps: Vec<Arc<Bitmap>>,
     pub sounds: Vec<Arc<Sound>>,
+    /// The artwork uses more than a copy carries: some of it is missing here.
+    pub cut: bool,
 }
 
 /// A symbol brought in from another document: the symbol as it was there, and as it is here.
@@ -75,11 +79,17 @@ pub(crate) fn carry(s: &Session, roots: &[Element], sounds: impl IntoIterator<It
         element_refs(e, &mut |i| items.push(i), 0);
     }
     let mut seen: HashSet<LibraryItem> = HashSet::new();
-    let mut out = Carried { origin: s.origin, ..Carried::default() };
+    let placed = items.iter().filter_map(|i| if let LibraryItem::Symbol(id) = i { Some(*id) } else { None }).collect();
+    let mut out = Carried { origin: s.origin, placed, ..Carried::default() };
     while let Some(item) = items.pop() {
-        if seen.len() >= MAX_CARRIED || !seen.insert(item) {
+        if seen.contains(&item) {
             continue;
         }
+        if seen.len() >= MAX_CARRIED {
+            out.cut = true;
+            break;
+        }
+        seen.insert(item);
         match item {
             LibraryItem::Symbol(id) => {
                 let Some(sym) = s.doc.library.iter().find(|x| x.id == id) else { continue };
@@ -176,6 +186,42 @@ fn ids_past(max_id: &mut u64, sym: &Symbol) {
     }
 }
 
+/// What `sym`, copied in the document `origin`, is called here if it was brought in before and is
+/// the same there and here as it was then.
+fn known(s: &Session, origin: u64, sym: &Arc<Symbol>) -> Option<SymbolId> {
+    let b = s.brought.iter().find(|b| b.origin == origin && Arc::ptr_eq(&b.from, sym))?;
+    s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here)).then_some(b.here.id)
+}
+
+/// Whether pasting the artwork `c` was copied with would put an open symbol inside itself. Goes by
+/// the symbols [`bring`] will use, and changes nothing.
+pub(crate) fn would_nest(s: &Session, c: &Carried) -> bool {
+    if s.editing.is_empty() {
+        return false;
+    }
+    let carried: HashMap<SymbolId, &Arc<Symbol>> = c.symbols.iter().map(|x| (x.id, x)).collect();
+    let mut todo = c.placed.clone();
+    let mut seen = HashSet::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let sym = carried.get(&id);
+        let here = if c.origin == s.origin { s.doc.symbol(id).map(|x| x.id) } else { sym.and_then(|x| known(s, c.origin, x)) };
+        match (here, sym) {
+            (Some(id), _) if crate::editing::would_nest(s, id) => return true,
+            // It comes in, or back, as it was copied: what it holds decides.
+            (None, Some(sym)) => anicraft_doc::library::visit_refs(&sym.timeline, |i| {
+                if let LibraryItem::Symbol(x) = i {
+                    todo.push(x);
+                }
+            }),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Makes sure the document has what `c` carries, and says what each item is called here.
 pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
     if c.origin == s.origin {
@@ -212,8 +258,7 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
     let mut fresh: Vec<(&Arc<Symbol>, SymbolId)> = Vec::new();
     for sym in &c.symbols {
         // One brought in before, the same there and here as it was then, is used again.
-        let known = s.brought.iter().find(|b| b.origin == c.origin && Arc::ptr_eq(&b.from, sym)).filter(|b| s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here))).map(|b| b.here.id);
-        let id = known.unwrap_or_else(|| {
+        let id = known(s, c.origin, sym).unwrap_or_else(|| {
             let id = SymbolId(s.doc.alloc_id());
             fresh.push((sym, id));
             id

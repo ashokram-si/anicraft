@@ -513,7 +513,7 @@ fn visit_refs_in(tl: &Timeline, f: &mut impl FnMut(LibraryItem), depth: usize) {
 
 /// `tl` with new layer and element ids from `alloc`, every reference to them (layer parents,
 /// the layers they are parented to, motion tween targets, bone ends) following. An element
-/// keeps one id across keyframes, as tweens need.
+/// keeps one id across keyframes, as tweens need. A reference video's placeholder gets its own too.
 pub fn fresh_ids(tl: &Timeline, alloc: &mut dyn FnMut() -> u64) -> Timeline {
     let mut layers: HashMap<LayerId, LayerId> = HashMap::new();
     let mut elements: HashMap<ElementId, ElementId> = HashMap::new();
@@ -538,6 +538,9 @@ pub fn fresh_ids(tl: &Timeline, alloc: &mut dyn FnMut() -> u64) -> Timeline {
             l.id = layers.get(&l.id).copied().unwrap_or(l.id);
             l.parent = l.parent.map(|p| layers.get(&p).copied().unwrap_or(p));
             l.rig_parent = l.rig_parent.map(|p| layers.get(&p).copied().unwrap_or(p));
+            if let Some(v) = &mut l.video {
+                Arc::make_mut(v).id = ElementId(alloc());
+            }
             if let Some(a) = &mut l.armature {
                 let a = Arc::make_mut(a);
                 // A bone's id is its own in the whole document; poses and skins go by it.

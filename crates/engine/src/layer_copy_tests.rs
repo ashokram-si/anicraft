@@ -249,3 +249,89 @@ fn copies_that_cannot_land_are_refused_and_change_nothing() {
     // With other layers, the camera is left out.
     assert_eq!(run(&mut s, "layer.copy", json!({"layers": [camera.0, bottom.0]}))["copied"], 1);
 }
+
+/// What a pasted layer joins is a layer of the timeline it lands in, also when a copied layer has
+/// (or had) the same id.
+#[test]
+fn a_folder_pasted_inside_itself_is_a_folder_in_the_folder() {
+    let (mut s, [a, ..]) = three();
+    let f = new_folder(&mut s, "F");
+    run(&mut s, "layer.move", json!({"layer": a.0, "into": f.0}));
+    assert_eq!(stack(&s), ["F", ".A", "C", "B"]);
+    run(&mut s, "layer.copy", json!({"layer": f.0}));
+    let v = run(&mut s, "layer.paste", json!({"layer": a.0}));
+    assert_eq!(stack(&s), ["F", ".F", "..A", ".A", "C", "B"]);
+    assert_eq!((v["count"].clone(), v["layers"].as_array().unwrap().len()), (json!(2), 1));
+    unique_ids(&s);
+    // Two documents made the same way count their ids alike.
+    let (mut other, [b, ..]) = three();
+    let g = new_folder(&mut other, "G");
+    run(&mut other, "layer.move", json!({"layer": b.0, "into": g.0}));
+    assert_eq!((g, b), (f, a), "the same ids there");
+    other.take_shared(&mut s);
+    run(&mut other, "layer.paste", json!({"layer": b.0}));
+    assert_eq!(stack(&other), ["G", ".F", "..A", ".A", "C", "B"]);
+    unique_ids(&other);
+}
+
+/// Pasting again uses the symbol brought in the first time, which can be open by then.
+#[test]
+fn layers_from_another_document_never_go_inside_the_symbol_they_show() {
+    let (mut s, [a, _, _]) = three();
+    draw_box(&mut s, a, 10.0);
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Crate"}));
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    let mut other = Session::default();
+    other.take_shared(&mut s);
+    run(&mut other, "layer.paste", json!({}));
+    for name in ["Box", "Crate"] {
+        let id = other.doc.library.iter().find(|x| x.name == name).unwrap().id;
+        run(&mut other, "symbol.edit", json!({"symbol": id.0}));
+        let before = other.doc.clone();
+        let err = other.execute("layer.paste", &json!({})).unwrap_err().to_string();
+        assert!(err.contains("inside itself"), "{name}: {err}");
+        assert_eq!(other.doc, before);
+        run(&mut other, "symbol.exit", json!({"all": true}));
+    }
+    // Outside them, a second paste still uses the same symbols.
+    run(&mut other, "layer.paste", json!({}));
+    assert_eq!(other.doc.library.len(), 2);
+}
+
+/// A symbol deleted after the copy comes back with it, and what it holds counts.
+#[test]
+fn a_deleted_symbol_does_not_come_back_inside_what_it_holds() {
+    let (mut s, [a, b, _]) = three();
+    draw_box(&mut s, a, 10.0);
+    run(&mut s, "edit.select_all", json!({}));
+    let inner = run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}))["symbol"].clone();
+    run(&mut s, "edit.select_all", json!({}));
+    let outer = run(&mut s, "modify.convert_to_symbol", json!({"name": "Crate"}))["symbol"].clone();
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    run(&mut s, "layer.delete", json!({"layer": a.0}));
+    run(&mut s, "library.delete", json!({"items": [{"symbol": outer}]}));
+    run(&mut s, "symbol.edit", json!({"symbol": inner}));
+    let err = s.execute("layer.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("inside itself"), "{err}");
+    run(&mut s, "symbol.exit", json!({"all": true}));
+    run(&mut s, "layer.paste", json!({"layer": b.0}));
+    assert_eq!(s.doc.library.len(), 2, "it is back");
+}
+
+/// A copy that couldn't carry everything stays in its own document, where nothing is missing.
+#[test]
+fn layers_that_use_more_than_a_copy_carries_are_not_pasted_elsewhere() {
+    let (mut s, [a, ..]) = three();
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    s.layer_clipboard.carried.cut = true;
+    run(&mut s, "layer.paste", json!({}));
+    let mut other = Session::default();
+    other.take_shared(&mut s);
+    let before = other.doc.clone();
+    let err = other.execute("layer.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("too many Library items"), "{err}");
+    assert_eq!(other.doc, before);
+}
