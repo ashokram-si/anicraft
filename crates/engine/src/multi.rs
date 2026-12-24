@@ -409,9 +409,6 @@ fn paste_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if s.clipboard.is_empty() {
         return Err(EngineError::State("the clipboard is empty".into()));
     }
-    if crate::transfer::would_nest(s, &s.clipboard.carried) {
-        return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
-    }
     let active = match opt_u64(p, "layer")? {
         Some(id) => LayerId(id),
         None => s.layer,
@@ -445,6 +442,9 @@ fn paste_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if plan.is_empty() {
         let why = if tl.layer(active).is_some_and(|_| shown_keyframes(tl, active, first, last).is_empty()) { "the layer has no keyframe Edit Multiple Frames can paste onto between the markers (it must be visible, unlocked and hold artwork)" } else { "none of the copied keyframes is between the markers" };
         return Err(EngineError::State(why.into()));
+    }
+    if crate::transfer::would_nest(s, plan.iter().flat_map(|(_, _, c)| &c.elements), &clip.carried) {
+        return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
     }
     let map = crate::transfer::bring(s, &clip.carried);
     let mut items = Vec::new();

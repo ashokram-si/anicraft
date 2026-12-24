@@ -201,7 +201,7 @@ fn paste_with(s: &mut Session, offset: Vec2, float: bool) -> Result<Value> {
     if s.clipboard.is_empty() {
         return Err(EngineError::State("the clipboard is empty".into()));
     }
-    if crate::transfer::would_nest(s, &s.clipboard.carried) {
+    if crate::transfer::would_nest(s, s.clipboard.layers.iter().flat_map(|c| &c.elements), &s.clipboard.carried) {
         return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
     }
     let map = crate::transfer::bring(s, &s.clipboard.carried.clone());

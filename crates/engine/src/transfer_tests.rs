@@ -228,6 +228,29 @@ fn a_group_is_not_pasted_inside_a_symbol_it_shows() {
     refused_inside_the_box(&mut a, "edit.paste");
 }
 
+/// Artwork copied from several keyframes: the ones the markers leave out don't count.
+#[test]
+fn a_symbol_outside_the_markers_does_not_stop_a_paste() {
+    let mut a = with_box("#ff0000");
+    let sym = a.doc.library[0].id;
+    run(&mut a, "timeline.goto", json!({"frame": 8}));
+    run(&mut a, "timeline.insert_keyframe", json!({}));
+    run(&mut a, "timeline.goto", json!({"frame": 0}));
+    run(&mut a, "edit.select_all", json!({}));
+    run(&mut a, "edit.delete", json!({}));
+    run(&mut a, "draw.rect", json!({"x": 10, "y": 10, "w": 20, "h": 20, "object": true}));
+    run(&mut a, "frames.copy", json!({"first": 0, "last": 8}));
+    run(&mut a, "symbol.edit", json!({"symbol": sym.0}));
+    run(&mut a, "timeline.goto", json!({"frame": 8}));
+    run(&mut a, "timeline.insert_keyframe", json!({}));
+    let v = run(&mut a, "frames.paste", json!({"first": 0, "last": 3}));
+    assert_eq!((&v["pasted"], &v["skipped"]), (&json!(1), &json!(1)));
+    let before = a.doc.clone();
+    let err = a.execute("frames.paste", &json!({"first": 0, "last": 8})).unwrap_err().to_string();
+    assert!(err.contains("inside itself"), "{err}");
+    assert_eq!(a.doc, before);
+}
+
 /// Only what is placed counts, as it is now: a symbol that held the open one when it was copied
 /// can go in it once it doesn't.
 #[test]
@@ -266,7 +289,7 @@ fn the_symbol_brought_in_last_is_used_again() {
     assert_eq!(b.doc.library.len(), 2);
     let second = b.doc.library.iter().find(|x| x.id != first).unwrap().id;
     run(&mut b, "symbol.edit", json!({"symbol": second.0}));
-    assert!(super::would_nest(&b, &b.clipboard.carried));
+    assert!(super::would_nest(&b, b.clipboard.layers.iter().flat_map(|c| &c.elements), &b.clipboard.carried));
 }
 
 /// A copy too big to carry all its symbols places the rest by number, which can be the open one's.

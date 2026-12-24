@@ -34,8 +34,6 @@ const MAX_REMEMBERED: usize = 4096;
 pub struct Carried {
     /// [`Session::origin`] of the document the copy was made in.
     pub origin: u64,
-    /// The symbols the artwork itself places, not what they hold.
-    placed: Vec<SymbolId>,
     pub symbols: Vec<Arc<Symbol>>,
     pub bitmaps: Vec<Arc<Bitmap>>,
     pub sounds: Vec<Arc<Sound>>,
@@ -77,8 +75,7 @@ pub(crate) fn carry(s: &Session, roots: &[Element], sounds: impl IntoIterator<It
         element_refs(e, &mut |i| items.push(i), 0);
     }
     let mut seen: HashSet<LibraryItem> = HashSet::new();
-    let placed = items.iter().filter_map(|i| if let LibraryItem::Symbol(id) = i { Some(*id) } else { None }).collect();
-    let mut out = Carried { origin: s.origin, placed, ..Carried::default() };
+    let mut out = Carried { origin: s.origin, ..Carried::default() };
     while let Some(item) = items.pop() {
         if seen.len() >= MAX_CARRIED || !seen.insert(item) {
             continue;
@@ -186,14 +183,20 @@ fn known(s: &Session, origin: u64, sym: &Arc<Symbol>) -> Option<SymbolId> {
     brought.find(|b| s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here))).map(|b| b.here.id)
 }
 
-/// Whether pasting the artwork `c` was copied with would put an open symbol inside itself. Goes by
-/// the symbols [`bring`] will use, and changes nothing.
-pub(crate) fn would_nest(s: &Session, c: &Carried) -> bool {
+/// Whether pasting `artwork`, copied with `c`, would put an open symbol inside itself. Goes by the
+/// symbols [`bring`] will use, and changes nothing.
+pub(crate) fn would_nest<'a>(s: &Session, artwork: impl IntoIterator<Item = &'a Element>, c: &Carried) -> bool {
     if s.editing.is_empty() {
         return false;
     }
     let carried: HashMap<SymbolId, &Arc<Symbol>> = c.symbols.iter().map(|x| (x.id, x)).collect();
-    let mut todo = c.placed.clone();
+    let mut todo = Vec::new();
+    let mut symbol = |i| {
+        if let LibraryItem::Symbol(id) = i {
+            todo.push(id);
+        }
+    };
+    artwork.into_iter().for_each(|e| element_refs(e, &mut symbol, 0));
     let mut seen = HashSet::new();
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {
