@@ -246,3 +246,37 @@ fn a_symbol_changed_since_the_copy_counts_as_it_is_now() {
     run(&mut a, "edit.paste", json!({}));
     assert_eq!(placed(&a).len(), 1);
 }
+
+/// A symbol changed here since it came in isn't used again, but the one brought in after it is.
+#[test]
+fn the_symbol_brought_in_last_is_used_again() {
+    let mut a = with_box("#ff0000");
+    run(&mut a, "edit.copy", json!({}));
+    let mut b = Session::default();
+    b.take_shared(&mut a);
+    run(&mut b, "edit.paste", json!({}));
+    let first = b.doc.library[0].id;
+    run(&mut b, "symbol.edit", json!({"symbol": first.0}));
+    run(&mut b, "edit.select_all", json!({}));
+    run(&mut b, "edit.delete", json!({}));
+    run(&mut b, "symbol.exit", json!({"all": true}));
+    run(&mut b, "edit.paste", json!({}));
+    assert_eq!(b.doc.library.len(), 2);
+    run(&mut b, "edit.paste", json!({}));
+    assert_eq!(b.doc.library.len(), 2);
+    let second = b.doc.library.iter().find(|x| x.id != first).unwrap().id;
+    run(&mut b, "symbol.edit", json!({"symbol": second.0}));
+    assert!(super::would_nest(&b, &b.clipboard.carried));
+}
+
+/// A copy too big to carry all its symbols places the rest by number, which can be the open one's.
+#[test]
+fn a_symbol_left_out_of_the_copy_counts_by_its_number() {
+    let mut a = with_box("#ff0000");
+    run(&mut a, "edit.copy", json!({}));
+    let mut b = with_box("#0000ff");
+    b.take_shared(&mut a);
+    b.clipboard.carried.symbols.clear();
+    assert_eq!(a.doc.library[0].id, b.doc.library[0].id);
+    refused_inside_the_box(&mut b, "edit.paste");
+}

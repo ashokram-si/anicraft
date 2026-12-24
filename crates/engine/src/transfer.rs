@@ -182,8 +182,8 @@ fn ids_past(max_id: &mut u64, sym: &Symbol) {
 /// What `sym`, copied in the document `origin`, is called here if it was brought in before and is
 /// the same there and here as it was then.
 fn known(s: &Session, origin: u64, sym: &Arc<Symbol>) -> Option<SymbolId> {
-    let b = s.brought.iter().find(|b| b.origin == origin && Arc::ptr_eq(&b.from, sym))?;
-    s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here)).then_some(b.here.id)
+    let mut brought = s.brought.iter().filter(|b| b.origin == origin && Arc::ptr_eq(&b.from, sym));
+    brought.find(|b| s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here))).map(|b| b.here.id)
 }
 
 /// Whether pasting the artwork `c` was copied with would put an open symbol inside itself. Goes by
@@ -200,7 +200,11 @@ pub(crate) fn would_nest(s: &Session, c: &Carried) -> bool {
             continue;
         }
         let sym = carried.get(&id);
-        let here = if c.origin == s.origin { s.doc.symbol(id).map(|x| x.id) } else { sym.and_then(|x| known(s, c.origin, x)) };
+        let here = match sym {
+            Some(sym) if c.origin != s.origin => known(s, c.origin, sym),
+            // One that didn't come along is pasted with the number it has.
+            _ => s.doc.symbol(id).map(|x| x.id),
+        };
         match (here, sym) {
             (Some(id), _) if crate::editing::would_nest(s, id) => return true,
             // It comes in, or back, as it was copied: what it holds decides.
