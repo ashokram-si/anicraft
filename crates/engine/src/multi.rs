@@ -409,7 +409,7 @@ fn paste_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if s.clipboard.is_empty() {
         return Err(EngineError::State("the clipboard is empty".into()));
     }
-    if crate::cmds_modify::clipboard_nests(s) {
+    if crate::transfer::would_nest(s, &s.clipboard.carried) {
         return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
     }
     let active = match opt_u64(p, "layer")? {

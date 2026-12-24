@@ -197,19 +197,11 @@ fn layer_targets(s: &mut Session, src: &[(LayerId, String)]) -> Result<Vec<Layer
     Ok(out)
 }
 
-/// Whether pasting the clipboard would put a symbol inside itself: inside an open symbol, an
-/// instance of it (or of one using it).
-pub(crate) fn clipboard_nests(s: &Session) -> bool {
-    // (Symbols from another document come in as new ones: they can't hold the open one.)
-    s.clipboard.carried.origin == s.origin
-        && s.clipboard.layers.iter().flat_map(|c| &c.elements).any(|e| matches!(e.kind, anicraft_doc::ElementKind::Symbol { symbol, .. } if crate::editing::would_nest(s, symbol)))
-}
-
 fn paste_with(s: &mut Session, offset: Vec2, float: bool) -> Result<Value> {
     if s.clipboard.is_empty() {
         return Err(EngineError::State("the clipboard is empty".into()));
     }
-    if clipboard_nests(s) {
+    if crate::transfer::would_nest(s, &s.clipboard.carried) {
         return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
     }
     let map = crate::transfer::bring(s, &s.clipboard.carried.clone());

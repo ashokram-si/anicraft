@@ -182,3 +182,67 @@ fn taking_the_editors_share_leaves_each_document_its_own() {
     run(&mut a, "file.new", json!({"confirm": true}));
     assert_ne!(a.origin, was);
 }
+
+/// Runs the paste `id` with "Box" open: refused, and nothing changes.
+fn refused_inside_the_box(s: &mut Session, id: &str) {
+    let sym = s.doc.library.iter().find(|x| x.name == "Box").unwrap().id;
+    run(s, "symbol.edit", json!({"symbol": sym.0}));
+    let before = s.doc.clone();
+    let err = s.execute(id, &json!({})).map(|_| String::new()).unwrap_or_else(|e| e.to_string());
+    assert!(err.contains("inside itself"), "{id}: {err}");
+    assert_eq!(s.doc, before);
+    run(s, "symbol.exit", json!({"all": true}));
+}
+
+#[test]
+fn frames_are_not_pasted_inside_the_symbol_they_show() {
+    let mut a = with_box("#ff0000");
+    run(&mut a, "timeline.copy_frames", json!({"frame": 0, "count": 1}));
+    refused_inside_the_box(&mut a, "timeline.paste_frames");
+    // Pasted again in another document, they use the symbol that came with them the first time.
+    let mut b = Session::default();
+    b.take_shared(&mut a);
+    run(&mut b, "timeline.paste_frames", json!({}));
+    refused_inside_the_box(&mut b, "timeline.paste_frames");
+    run(&mut b, "timeline.paste_frames", json!({"frame": 5}));
+    assert_eq!(b.doc.library.len(), 1);
+}
+
+#[test]
+fn artwork_from_another_document_is_not_pasted_inside_the_symbol_it_shows() {
+    let mut a = with_box("#ff0000");
+    run(&mut a, "edit.copy", json!({}));
+    refused_inside_the_box(&mut a, "edit.paste");
+    let mut b = Session::default();
+    b.take_shared(&mut a);
+    run(&mut b, "edit.paste", json!({}));
+    refused_inside_the_box(&mut b, "edit.paste");
+}
+
+#[test]
+fn a_group_is_not_pasted_inside_a_symbol_it_shows() {
+    let mut a = with_box("#ff0000");
+    run(&mut a, "edit.select_all", json!({}));
+    run(&mut a, "modify.group", json!({}));
+    run(&mut a, "edit.copy", json!({}));
+    refused_inside_the_box(&mut a, "edit.paste");
+}
+
+/// Only what is placed counts, as it is now: a symbol that held the open one when it was copied
+/// can go in it once it doesn't.
+#[test]
+fn a_symbol_changed_since_the_copy_counts_as_it_is_now() {
+    let mut a = with_box("#ff0000");
+    let inner = a.doc.library[0].id;
+    run(&mut a, "edit.select_all", json!({}));
+    let outer = run(&mut a, "modify.convert_to_symbol", json!({"name": "Crate"}))["symbol"].clone();
+    run(&mut a, "edit.copy", json!({}));
+    refused_inside_the_box(&mut a, "edit.paste");
+    run(&mut a, "symbol.edit", json!({"symbol": outer}));
+    run(&mut a, "edit.select_all", json!({}));
+    run(&mut a, "edit.delete", json!({}));
+    run(&mut a, "symbol.exit", json!({"all": true}));
+    run(&mut a, "symbol.edit", json!({"symbol": inner.0}));
+    run(&mut a, "edit.paste", json!({}));
+    assert_eq!(placed(&a).len(), 1);
+}
