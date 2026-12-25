@@ -2,7 +2,7 @@
 
 use crate::Session;
 use anicraft_doc::video::VideoRef;
-use anicraft_doc::{ElementId, ElementKind, Paint, SymbolId};
+use anicraft_doc::{ElementId, ElementKind, LibraryItem, Paint, SymbolId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -102,6 +102,59 @@ fn pasting_the_same_symbol_twice_brings_it_once() {
     run(&mut b, "edit.undo", json!({}));
     run(&mut b, "edit.paste", json!({"x": 300, "y": 300}));
     assert!(placed(&b).iter().all(|id| b.doc.symbol(*id).is_some()));
+}
+
+/// Pasting again uses what came before only when it all belongs together: an edited symbol comes in once more, and so
+/// does what holds it, but never something that nothing uses.
+#[test]
+fn an_edited_symbol_and_what_holds_it_come_in_once_more() {
+    let library = |s: &Session| s.doc.library.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+    let edit = |s: &mut Session, name: &str| {
+        let sym = s.doc.library.iter_mut().find(|x| x.name == name).unwrap();
+        *sym = Arc::new(anicraft_doc::Symbol { name: format!("Edited {name}"), ..(**sym).clone() });
+    };
+    // Outer, which holds Box, beside a Box of its own.
+    let mut a = with_box("#ff0000");
+    let inner = placed(&a)[0];
+    run(&mut a, "modify.convert_to_symbol", json!({"name": "Outer"}));
+    run(&mut a, "library.place", json!({"symbol": inner.0, "x": 400, "y": 300}));
+    run(&mut a, "edit.select_all", json!({}));
+    run(&mut a, "edit.copy", json!({}));
+    let mut b = Session::default();
+    b.take_shared(&mut a);
+    let paste = |b: &mut Session| {
+        run(b, "edit.paste_in_place", json!({}));
+        let uses = b.doc.library_uses();
+        // What the last paste placed: the Outer and the Box beside it, which is the one inside that Outer.
+        let last = placed(b).split_off(placed(b).len() - 2);
+        let holds: Vec<_> = last.iter().map(|id| {
+            let mut held = Vec::new();
+            anicraft_doc::library::visit_refs(&b.doc.symbol(*id).unwrap().timeline, |i| held.push(i));
+            held
+        }).collect();
+        assert!(holds.contains(&vec![LibraryItem::Symbol(last[0])]) || holds.contains(&vec![LibraryItem::Symbol(last[1])]), "one version of Box in a paste: {last:?} {holds:?}");
+        uses
+    };
+    paste(&mut b);
+    paste(&mut b);
+    assert_eq!(b.doc.library.len(), 2);
+
+    // The Box edited here: a new one comes, with an Outer that holds it, and the edited one stays in the first Outer.
+    edit(&mut b, "Box");
+    paste(&mut b);
+    assert_eq!(b.doc.library.len(), 4, "{:?}", library(&b));
+    paste(&mut b);
+    paste(&mut b);
+    assert_eq!(b.doc.library.len(), 4, "the latest ones are used again: {:?}", library(&b));
+
+    // The latest Outer edited: the Box it holds is unchanged and is used again.
+    let outer = b.doc.library.iter().rev().find(|x| x.name.starts_with("Outer")).unwrap().name.clone();
+    edit(&mut b, &outer);
+    let uses = paste(&mut b);
+    assert_eq!(b.doc.library.len(), 5, "{:?}", library(&b));
+    paste(&mut b);
+    assert_eq!(b.doc.library.len(), 5);
+    assert!(b.doc.library.iter().all(|x| uses.contains_key(&LibraryItem::Symbol(x.id))), "nothing came that nothing uses: {uses:?}");
 }
 
 #[test]

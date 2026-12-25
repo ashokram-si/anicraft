@@ -7,8 +7,8 @@
 //! has that name, and the pasted artwork is pointed at the new ids:
 //!
 //! * a bitmap or sound the document already has, name and data alike, is used as it is;
-//! * a symbol this session already brought in, unchanged on both sides since, is used again, so
-//!   pasting the same thing twice doesn't fill the Library with copies.
+//! * a symbol this session already brought in, unchanged on both sides since with everything it
+//!   holds, is used again, so pasting the same thing twice doesn't fill the Library with copies.
 
 use crate::Session;
 use anicraft_doc::{Bitmap, BitmapId, Element, ElementKind, Keyframe, LibraryItem, Paint, Sound, SoundId, Symbol, SymbolId, Timeline};
@@ -215,11 +215,77 @@ fn timeline_ids_past(max_id: &mut u64, tl: &Timeline, depth: usize) {
     }
 }
 
-/// What `sym`, copied in the document `origin`, is called here if it was brought in before and is
-/// the same there and here as it was then.
-fn known(s: &Session, origin: u64, sym: &Arc<Symbol>) -> Option<SymbolId> {
-    let b = s.brought.iter().find(|b| b.origin == origin && Arc::ptr_eq(&b.from, sym))?;
-    s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here)).then_some(b.here.id)
+/// Whether `a` and `b` are the same picture under the same name: the same Library item.
+fn same_bitmap(a: &Bitmap, b: &Bitmap) -> bool {
+    a.name == b.name && a.width == b.width && a.height == b.height && a.smoothing == b.smoothing && (Arc::ptr_eq(&a.png, &b.png) || a.png == b.png)
+}
+
+fn same_sound(a: &Sound, b: &Sound) -> bool {
+    a.name == b.name && a.format == b.format && a.frames == b.frames && (Arc::ptr_eq(&a.data, &b.data) || a.data == b.data)
+}
+
+/// A symbol brought in before, by what it is called here.
+struct Earlier {
+    here: SymbolId,
+    /// What the carried symbol holds, each with what the copy holds in its place.
+    held: Vec<(LibraryItem, LibraryItem)>,
+}
+
+/// The carried symbols that were brought in before and are used again, with what they are called
+/// here. Such a symbol is the same there and here as it was then, and so is everything it holds:
+/// a changed one inside it would come in beside the old one, and one paste would show both.
+fn reused(s: &Session, c: &Carried) -> HashMap<SymbolId, SymbolId> {
+    let library: HashSet<*const Symbol> = s.doc.library.iter().map(Arc::as_ptr).collect();
+    let mut before: HashMap<*const Symbol, Vec<&Arc<Symbol>>> = HashMap::new();
+    for b in s.brought.iter().filter(|b| b.origin == c.origin && library.contains(&Arc::as_ptr(&b.here))) {
+        before.entry(Arc::as_ptr(&b.from)).or_default().push(&b.here);
+    }
+    let refs = |sym: &Symbol| {
+        let mut out = Vec::new();
+        anicraft_doc::library::visit_refs(&sym.timeline, |i| out.push(i));
+        out
+    };
+    // For each symbol, the copies it may be here, the latest last.
+    // A copy lists a symbol before what it holds, so backwards the loop below is soon done.
+    let mut may_be: Vec<(SymbolId, Vec<Earlier>)> = Vec::new();
+    for sym in c.symbols.iter().rev() {
+        if let Some(here) = before.get(&Arc::as_ptr(sym)) {
+            let there = refs(sym);
+            may_be.push((sym.id, here.iter().map(|h| Earlier { here: h.id, held: there.iter().copied().zip(refs(h)).collect() }).collect()));
+        }
+    }
+    let same_media = |there: LibraryItem, here: LibraryItem| match (there, here) {
+        (LibraryItem::Bitmap(a), LibraryItem::Bitmap(b)) => c.bitmaps.iter().find(|x| x.id == a).zip(s.doc.bitmap(b)).is_some_and(|(a, b)| same_bitmap(a, b)),
+        (LibraryItem::Sound(a), LibraryItem::Sound(b)) => c.sounds.iter().find(|x| x.id == a).zip(s.doc.sounds.iter().find(|x| x.id == b)).is_some_and(|(a, b)| same_sound(a, b)),
+        _ => true,
+    };
+    for (_, m) in &mut may_be {
+        m.retain(|x| x.held.iter().all(|(there, here)| same_media(*there, *here)));
+    }
+    let mut is: HashMap<SymbolId, SymbolId> = may_be.iter().filter_map(|(id, m)| Some((*id, m.last()?.here))).collect();
+    // Drops what holds a symbol that is something else here, until nothing more goes.
+    let mut dropped = true;
+    while dropped {
+        dropped = false;
+        for (id, m) in &mut may_be {
+            while let Some(copy) = m.last() {
+                let fits = copy.held.iter().all(|(there, here)| match (there, here) {
+                    (LibraryItem::Symbol(a), LibraryItem::Symbol(b)) => is.get(a) == Some(b),
+                    _ => true,
+                });
+                if fits {
+                    break;
+                }
+                m.pop();
+                dropped = true;
+                match m.last() {
+                    Some(copy) => is.insert(*id, copy.here),
+                    None => is.remove(id),
+                };
+            }
+        }
+    }
+    is
 }
 
 /// Whether pasting the artwork `c` was copied with would put an open symbol inside itself. Goes by
@@ -229,6 +295,7 @@ pub(crate) fn would_nest(s: &Session, c: &Carried) -> bool {
         return false;
     }
     let carried: HashMap<SymbolId, &Arc<Symbol>> = c.symbols.iter().map(|x| (x.id, x)).collect();
+    let reused = reused(s, c);
     let mut todo = c.placed.clone();
     let mut seen = HashSet::new();
     while let Some(id) = todo.pop() {
@@ -236,7 +303,7 @@ pub(crate) fn would_nest(s: &Session, c: &Carried) -> bool {
             continue;
         }
         let sym = carried.get(&id);
-        let here = if c.origin == s.origin { s.doc.symbol(id).map(|x| x.id) } else { sym.and_then(|x| known(s, c.origin, x)) };
+        let here = if c.origin == s.origin { s.doc.symbol(id).map(|x| x.id) } else { reused.get(&id).copied() };
         match (here, sym) {
             (Some(id), _) if crate::editing::would_nest(s, id) => return true,
             // It comes in, or back, as it was copied: what it holds decides.
@@ -257,10 +324,9 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         same_document(s, c);
         return IdMap::default();
     }
-    let mut map = IdMap::default();
+    let mut map = IdMap { symbols: reused(s, c), ..IdMap::default() };
     for b in &c.bitmaps {
-        // The same picture under the same name is the same Library item.
-        let here = s.doc.bitmaps.iter().find(|x| x.name == b.name && x.width == b.width && x.height == b.height && x.smoothing == b.smoothing && (Arc::ptr_eq(&x.png, &b.png) || x.png == b.png)).map(|x| x.id);
+        let here = s.doc.bitmaps.iter().find(|x| same_bitmap(x, b)).map(|x| x.id);
         let id = here.unwrap_or_else(|| {
             let mut copy = (**b).clone();
             copy.id = BitmapId(s.doc.alloc_id());
@@ -272,7 +338,7 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         map.bitmaps.insert(b.id, id);
     }
     for x in &c.sounds {
-        let here = s.doc.sounds.iter().find(|y| y.name == x.name && y.format == x.format && y.frames == x.frames && (Arc::ptr_eq(&y.data, &x.data) || y.data == x.data)).map(|y| y.id);
+        let here = s.doc.sounds.iter().find(|y| same_sound(y, x)).map(|y| y.id);
         let id = here.unwrap_or_else(|| {
             let mut copy = (**x).clone();
             copy.id = SoundId(s.doc.alloc_id());
@@ -286,13 +352,11 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
     // Symbols: first what each is called here (they refer to each other), then the symbols.
     let mut fresh: Vec<(&Arc<Symbol>, SymbolId)> = Vec::new();
     for sym in &c.symbols {
-        // One brought in before, the same there and here as it was then, is used again.
-        let id = known(s, c.origin, sym).unwrap_or_else(|| {
+        map.symbols.entry(sym.id).or_insert_with(|| {
             let id = SymbolId(s.doc.alloc_id());
             fresh.push((sym, id));
             id
         });
-        map.symbols.insert(sym.id, id);
     }
     for (sym, id) in fresh {
         let mut copy = (**sym).clone();
