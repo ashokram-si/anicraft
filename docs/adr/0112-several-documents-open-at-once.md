@@ -140,11 +140,13 @@ is as before. Pasting into another (`transfer::bring`):
   groups inside them and the timelines of the carried symbols are pointed at the new ids;
 * a name the Library's top level already has is made unique ("Ball" → "Ball 2");
 * a bitmap or sound the target already has, with the same name and data, is used instead;
-* a symbol this session already brought in is used again while it is unchanged on both sides
-  (`Arc` identity of the source symbol and of the copy made here), and everything it holds
-  is too, so pasting twice doesn't fill the Library with copies, a symbol edited since comes
-  as a new item rather than silently replacing work, and one paste never shows two versions
-  of a symbol.
+* an item this session already brought in is used again while it is unchanged on both sides
+  (`Arc` identity of the source item and of the copy made here), also a bitmap or sound that
+  got another name here. A symbol is used again only when everything it holds is too. So
+  pasting twice doesn't fill the Library with copies, a symbol edited since comes as a new
+  item rather than silently replacing work, and one paste never shows two versions of a
+  symbol. A session remembers up to 4,096 items of a kind and then starts over, so after that
+  an item can come in once more.
 
 It is one undo step with the paste. Before this, a cross-document paste reused whatever symbol
 happened to have the copied id, and never brought bitmaps.

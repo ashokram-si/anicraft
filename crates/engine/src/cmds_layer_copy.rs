@@ -12,7 +12,7 @@
 use crate::cmds_timeline::layer_targets;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
-use anicraft_doc::{Element, Layer, LayerId, LayerKind, SoundId, Timeline, library::fresh_ids};
+use anicraft_doc::{Document, Element, Layer, LayerId, LayerKind, SoundId, Timeline, library::fresh_ids};
 use anicraft_geom::Affine;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -59,6 +59,34 @@ pub struct LayerClipboard {
     /// copied with it.
     spaces: Vec<(LayerId, Affine)>,
     pub(crate) carried: crate::transfer::Carried,
+}
+
+impl LayerClipboard {
+    /// The document went back to `doc`, in its history. A layer that isn't there any more gives
+    /// its id to the next new one, which the copies must not follow instead: they stay where they
+    /// showed.
+    pub(crate) fn restored(&mut self, origin: u64, doc: &Document) {
+        if self.carried.origin != origin || self.spaces.is_empty() {
+            return;
+        }
+        let timelines = || doc.scenes.iter().map(|x| &x.timeline).chain(doc.library.iter().map(|x| &x.timeline));
+        for l in &mut self.layers {
+            if let Some(r) = l.rig_parent
+                && self.spaces.iter().any(|(id, _)| *id == l.id)
+                && !timelines().any(|tl| tl.layer(r).is_some())
+            {
+                stop_following(Arc::make_mut(l), &self.spaces);
+            }
+        }
+    }
+}
+
+/// Makes `l` stay where it showed instead of following a layer that wasn't copied with it.
+fn stop_following(l: &mut Layer, spaces: &[(LayerId, Affine)]) {
+    l.rig_parent = None;
+    if let Some((_, space)) = spaces.iter().find(|(id, _)| *id == l.id) {
+        l.place_all(space);
+    }
 }
 
 /// The layers a copy takes, top to bottom: the targets, and everything in the folders among them.
@@ -119,6 +147,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::transfer::would_nest(s, &clip.carried) {
         return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
     }
+    if !s.editing.is_empty() && clip.layers.iter().any(|l| l.video.is_some()) {
+        return Err(EngineError::State("a reference video goes on a scene's timeline: leave the symbol first".into()));
+    }
     check_room(s, clip.layers.len())?;
     let beside = opt_u64(p, "layer")?.map_or(s.layer, LayerId);
     let copied = ids(&clip.layers);
@@ -134,10 +165,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(r) = l.rig_parent.filter(|r| !copied.contains(r))
             && !(here && s.timeline().layer(r).is_some_and(Layer::can_lead))
         {
-            l.rig_parent = None;
-            if let Some((_, space)) = clip.spaces.iter().find(|(id, _)| *id == l.id) {
-                l.place_all(space);
-            }
+            stop_following(l, &clip.spaces);
         }
     }
     land(s, layers, |_| Some((at, parent)))

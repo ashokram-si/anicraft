@@ -177,6 +177,52 @@ fn a_layer_pasted_without_its_parent_stays_where_it_showed() {
     assert_eq!(shown(&s, id, 0), want);
 }
 
+/// Undo takes the parent's id back, and the next new layer gets it.
+#[test]
+fn a_pasted_layer_never_follows_a_layer_that_took_the_id_of_its_parent() {
+    let (mut s, [_, hand, _]) = three();
+    draw_box(&mut s, hand, 200.0);
+    let arm = new_layer(&mut s, "Arm");
+    draw_box(&mut s, arm, 100.0);
+    run(&mut s, "layer.set_parent", json!({"layer": hand.0, "parent": arm.0}));
+    run(&mut s, "layer.select", json!({"layer": arm.0, "select": true}));
+    run(&mut s, "element.set_transform", json!({"rotation": 30, "x": 150}));
+    let want = shown(&s, hand, 0);
+    run(&mut s, "layer.copy", json!({"layer": hand.0}));
+    // One step back the parent is still there, and a paste follows it.
+    s.undo().unwrap();
+    let id = made(&run(&mut s, "layer.paste", json!({})));
+    assert_eq!(s.timeline().layer(id).unwrap().rig_parent, Some(arm));
+    while s.timeline().layer(arm).is_some() {
+        s.undo().unwrap();
+    }
+    let new = new_layer(&mut s, "New");
+    assert_eq!(new, arm, "the new layer has the id the parent had");
+    let id = made(&run(&mut s, "layer.paste", json!({})));
+    assert_eq!(s.timeline().layer(id).unwrap().rig_parent, None);
+    assert_eq!(shown(&s, id, 0), want);
+}
+
+/// The stage shows a reference video only on a scene's timeline.
+#[test]
+fn a_layer_with_a_reference_video_is_not_pasted_into_a_symbol() {
+    let (mut s, [a, b, _]) = three();
+    let id = anicraft_doc::ElementId(s.doc.alloc_id());
+    let video = anicraft_doc::video::VideoRef { id, path: "walk.mp4".into(), width: 640, height: 360, transform: Affine::default(), start: 0, offset: 0.0, duration: 2.0 };
+    let tl = &mut Arc::make_mut(&mut s.doc.scenes[0]).timeline;
+    Arc::make_mut(tl.layers.iter_mut().find(|l| l.id == a).unwrap()).video = Some(Arc::new(video));
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    run(&mut s, "layer.paste", json!({}));
+    draw_box(&mut s, b, 10.0);
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}));
+    let symbol = s.doc.library[0].id.0;
+    run(&mut s, "symbol.edit", json!({"symbol": symbol}));
+    let before = s.doc.clone();
+    let err = s.execute("layer.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("reference video"), "{err}");
+    assert_eq!(s.doc, before);
+}
+
 /// Bone commands go by the bone's id alone, so a copy with the same ids would take the poses
 /// meant for the original.
 #[test]

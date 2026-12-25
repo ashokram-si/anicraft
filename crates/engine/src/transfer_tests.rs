@@ -2,7 +2,7 @@
 
 use crate::Session;
 use anicraft_doc::video::VideoRef;
-use anicraft_doc::{ElementId, ElementKind, LibraryItem, Paint, SymbolId};
+use anicraft_doc::{ElementId, ElementKind, FrameSound, LibraryItem, Paint, Sound, SoundId, SymbolId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -231,6 +231,46 @@ fn a_bitmap_fill_comes_along_once() {
     assert_eq!(fills.len(), 3);
     assert!(fills.iter().all(|id| b.doc.bitmap(*id).is_some()));
     assert_eq!(px(&b, 300, 300), RED);
+}
+
+/// A picture or sound gets another name when the document has a different one with its name. The symbol that holds it is
+/// still used again.
+#[test]
+fn a_symbol_is_used_again_when_what_it_holds_got_another_name() {
+    let dir = std::env::temp_dir().join(format!("anicraft-transfer-names-{}", std::process::id()));
+    let with_picture = |colour: [u8; 4]| {
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dot.png");
+        std::fs::write(&file, anicraft_render::encode_png(4, 4, &colour.repeat(16)).unwrap()).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "file.import", json!({"path": file.display().to_string()}));
+        let id = SoundId(s.doc.alloc_id());
+        s.doc.sounds.push(Arc::new(Sound::from_data(id, "Blip", crate::cmds_sound::test_wav(8000, &[f32::from(colour[0]) / 510.0; 8])).unwrap()));
+        run(&mut s, "edit.select_all", json!({}));
+        run(&mut s, "modify.convert_to_symbol", json!({"name": "Dot"}));
+        let tl = &mut Arc::make_mut(&mut s.doc.library[0]).timeline;
+        Arc::make_mut(&mut Arc::make_mut(&mut tl.layers[0]).keyframes[0]).sound = Some(FrameSound::new(id));
+        s
+    };
+    let (mut a, mut b) = (with_picture([255, 0, 0, 255]), with_picture([0, 0, 255, 255]));
+    let _ = std::fs::remove_dir_all(&dir);
+    run(&mut a, "edit.select_all", json!({}));
+    run(&mut a, "edit.copy", json!({}));
+    b.take_shared(&mut a);
+    let count = |s: &Session| (s.doc.library.len(), s.doc.bitmaps.len(), s.doc.sounds.len());
+    run(&mut b, "edit.paste", json!({"x": 300, "y": 300}));
+    assert_ne!(b.doc.bitmaps[0].name, b.doc.bitmaps[1].name);
+    assert_ne!(b.doc.sounds[0].name, b.doc.sounds[1].name);
+    assert_eq!(count(&b), (2, 2, 2));
+    run(&mut b, "edit.paste", json!({"x": 350, "y": 300}));
+    assert_eq!(count(&b), (2, 2, 2), "the second paste uses what the first brought");
+    // The picture replaced here: the symbol would show another one, so both come in once more.
+    let picture = Arc::make_mut(&mut b.doc.bitmaps[1]);
+    picture.smoothing = !picture.smoothing;
+    run(&mut b, "edit.paste", json!({"x": 400, "y": 300}));
+    assert_eq!(count(&b), (3, 3, 2));
+    run(&mut b, "edit.paste", json!({"x": 450, "y": 300}));
+    assert_eq!(count(&b), (3, 3, 2));
 }
 
 #[test]

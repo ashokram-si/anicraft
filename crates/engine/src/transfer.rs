@@ -7,8 +7,9 @@
 //! has that name, and the pasted artwork is pointed at the new ids:
 //!
 //! * a bitmap or sound the document already has, name and data alike, is used as it is;
-//! * a symbol this session already brought in, unchanged on both sides since with everything it
-//!   holds, is used again, so pasting the same thing twice doesn't fill the Library with copies.
+//! * an item this session already brought in, unchanged on both sides since, is used again, so
+//!   pasting the same thing twice doesn't fill the Library with copies. For a symbol, everything
+//!   it holds has to be used again too.
 
 use crate::Session;
 use anicraft_doc::{Bitmap, BitmapId, Element, ElementKind, Keyframe, LibraryItem, Paint, Sound, SoundId, Symbol, SymbolId, Timeline};
@@ -27,7 +28,7 @@ pub(crate) fn fresh_origin() -> u64 {
 
 /// The most Library items one copy carries (a bounded walk; libraries may be cyclic).
 const MAX_CARRIED: usize = 10_000;
-/// The most brought-in symbols a session remembers; past it, it starts over.
+/// The most brought-in items of a kind a session remembers; past it, it starts over.
 const MAX_REMEMBERED: usize = 4096;
 
 /// The Library items copied artwork uses, and the document they are from.
@@ -45,11 +46,33 @@ pub struct Carried {
     pub cut: bool,
 }
 
-/// A symbol brought in from another document: the symbol as it was there, and as it is here.
+/// What pastes brought in from other documents.
+#[derive(Default)]
 pub(crate) struct Brought {
+    symbols: Vec<Pair<Symbol>>,
+    bitmaps: Vec<Pair<Bitmap>>,
+    sounds: Vec<Pair<Sound>>,
+}
+
+/// An item brought in from the document `origin`: as it was there, and as it is here.
+struct Pair<T> {
     origin: u64,
-    from: Arc<Symbol>,
-    here: Arc<Symbol>,
+    from: Arc<T>,
+    here: Arc<T>,
+}
+
+fn remember<T>(all: &mut Vec<Pair<T>>, origin: u64, from: &Arc<T>, here: Arc<T>) {
+    if all.len() >= MAX_REMEMBERED {
+        all.clear();
+    }
+    all.push(Pair { origin, from: from.clone(), here });
+}
+
+/// The latest copy of `from`, a bitmap or sound of the document `origin`, that is still in
+/// `library` as it came. It can have another name here, where the Library had that name already.
+fn known<T>(all: &[Pair<T>], origin: u64, from: &Arc<T>, library: &[Arc<T>]) -> Option<Arc<T>> {
+    let b = all.iter().rev().find(|b| b.origin == origin && Arc::ptr_eq(&b.from, from) && library.iter().any(|x| Arc::ptr_eq(x, &b.here)))?;
+    Some(b.here.clone())
 }
 
 /// Calls `f` for each Library item `e` uses itself (not what its symbols use), groups included.
@@ -215,13 +238,17 @@ fn timeline_ids_past(max_id: &mut u64, tl: &Timeline, depth: usize) {
     }
 }
 
-/// Whether `a` and `b` are the same picture under the same name: the same Library item.
-fn same_bitmap(a: &Bitmap, b: &Bitmap) -> bool {
-    a.name == b.name && a.width == b.width && a.height == b.height && a.smoothing == b.smoothing && (Arc::ptr_eq(&a.png, &b.png) || a.png == b.png)
+/// What the bitmap `b`, copied in the document `origin`, is called here, if it is here: brought in
+/// before, or the same picture under the same name.
+fn bitmap_here(s: &Session, origin: u64, b: &Arc<Bitmap>) -> Option<BitmapId> {
+    let same = |x: &&Arc<Bitmap>| x.name == b.name && x.width == b.width && x.height == b.height && x.smoothing == b.smoothing && (Arc::ptr_eq(&x.png, &b.png) || x.png == b.png);
+    known(&s.brought.bitmaps, origin, b, &s.doc.bitmaps).map(|x| x.id).or_else(|| s.doc.bitmaps.iter().find(same).map(|x| x.id))
 }
 
-fn same_sound(a: &Sound, b: &Sound) -> bool {
-    a.name == b.name && a.format == b.format && a.frames == b.frames && (Arc::ptr_eq(&a.data, &b.data) || a.data == b.data)
+/// What the sound `x` is called here, if it is here, as [`bitmap_here`].
+fn sound_here(s: &Session, origin: u64, x: &Arc<Sound>) -> Option<SoundId> {
+    let same = |y: &&Arc<Sound>| y.name == x.name && y.format == x.format && y.frames == x.frames && (Arc::ptr_eq(&y.data, &x.data) || y.data == x.data);
+    known(&s.brought.sounds, origin, x, &s.doc.sounds).map(|y| y.id).or_else(|| s.doc.sounds.iter().find(same).map(|y| y.id))
 }
 
 /// A symbol brought in before, by what it is called here.
@@ -237,7 +264,7 @@ struct Earlier {
 fn reused(s: &Session, c: &Carried) -> HashMap<SymbolId, SymbolId> {
     let library: HashSet<*const Symbol> = s.doc.library.iter().map(Arc::as_ptr).collect();
     let mut before: HashMap<*const Symbol, Vec<&Arc<Symbol>>> = HashMap::new();
-    for b in s.brought.iter().filter(|b| b.origin == c.origin && library.contains(&Arc::as_ptr(&b.here))) {
+    for b in s.brought.symbols.iter().filter(|b| b.origin == c.origin && library.contains(&Arc::as_ptr(&b.here))) {
         before.entry(Arc::as_ptr(&b.from)).or_default().push(&b.here);
     }
     let refs = |sym: &Symbol| {
@@ -254,9 +281,11 @@ fn reused(s: &Session, c: &Carried) -> HashMap<SymbolId, SymbolId> {
             may_be.push((sym.id, here.iter().map(|h| Earlier { here: h.id, held: there.iter().copied().zip(refs(h)).collect() }).collect()));
         }
     }
+    let bitmaps: HashMap<BitmapId, BitmapId> = c.bitmaps.iter().filter_map(|b| Some((b.id, bitmap_here(s, c.origin, b)?))).collect();
+    let sounds: HashMap<SoundId, SoundId> = c.sounds.iter().filter_map(|x| Some((x.id, sound_here(s, c.origin, x)?))).collect();
     let same_media = |there: LibraryItem, here: LibraryItem| match (there, here) {
-        (LibraryItem::Bitmap(a), LibraryItem::Bitmap(b)) => c.bitmaps.iter().find(|x| x.id == a).zip(s.doc.bitmap(b)).is_some_and(|(a, b)| same_bitmap(a, b)),
-        (LibraryItem::Sound(a), LibraryItem::Sound(b)) => c.sounds.iter().find(|x| x.id == a).zip(s.doc.sounds.iter().find(|x| x.id == b)).is_some_and(|(a, b)| same_sound(a, b)),
+        (LibraryItem::Bitmap(a), LibraryItem::Bitmap(b)) => bitmaps.get(&a) == Some(&b),
+        (LibraryItem::Sound(a), LibraryItem::Sound(b)) => sounds.get(&a) == Some(&b),
         _ => true,
     };
     for (_, m) in &mut may_be {
@@ -326,25 +355,27 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
     }
     let mut map = IdMap { symbols: reused(s, c), ..IdMap::default() };
     for b in &c.bitmaps {
-        let here = s.doc.bitmaps.iter().find(|x| same_bitmap(x, b)).map(|x| x.id);
-        let id = here.unwrap_or_else(|| {
+        let id = bitmap_here(s, c.origin, b).unwrap_or_else(|| {
             let mut copy = (**b).clone();
             copy.id = BitmapId(s.doc.alloc_id());
             copy.name = s.doc.unique_name(None, &b.name);
             let id = copy.id;
-            s.doc.bitmaps.push(Arc::new(copy));
+            let here = Arc::new(copy);
+            s.doc.bitmaps.push(here.clone());
+            remember(&mut s.brought.bitmaps, c.origin, b, here);
             id
         });
         map.bitmaps.insert(b.id, id);
     }
     for x in &c.sounds {
-        let here = s.doc.sounds.iter().find(|y| same_sound(y, x)).map(|y| y.id);
-        let id = here.unwrap_or_else(|| {
+        let id = sound_here(s, c.origin, x).unwrap_or_else(|| {
             let mut copy = (**x).clone();
             copy.id = SoundId(s.doc.alloc_id());
             copy.name = s.doc.unique_name(None, &x.name);
             let id = copy.id;
-            s.doc.sounds.push(Arc::new(copy));
+            let here = Arc::new(copy);
+            s.doc.sounds.push(here.clone());
+            remember(&mut s.brought.sounds, c.origin, x, here);
             id
         });
         map.sounds.insert(x.id, id);
@@ -367,10 +398,7 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         copy.timeline = fresh_ids(&copy.timeline, &mut || s.doc.alloc_id());
         let here = Arc::new(copy);
         s.doc.library.push(here.clone());
-        if s.brought.len() >= MAX_REMEMBERED {
-            s.brought.clear();
-        }
-        s.brought.push(Brought { origin: c.origin, from: sym.clone(), here });
+        remember(&mut s.brought.symbols, c.origin, sym, here);
     }
     map
 }

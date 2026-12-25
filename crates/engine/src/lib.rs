@@ -539,8 +539,8 @@ pub struct Session {
     /// new with every New and Open. A copy remembers it, so a paste knows whether the artwork
     /// came from this document or another.
     pub origin: u64,
-    /// Symbols pastes brought in from other documents, so the same one isn't brought twice.
-    pub(crate) brought: Vec<transfer::Brought>,
+    /// Library items pastes brought in from other documents, so the same one isn't brought twice.
+    pub(crate) brought: transfer::Brought,
 }
 
 /// Each piece of a marquee's cut, with the shape it was cut from.
@@ -668,7 +668,7 @@ impl Session {
             gesture_rec: 0,
             record_as: None,
             origin: transfer::fresh_origin(),
-            brought: Vec::new(),
+            brought: transfer::Brought::default(),
         }
     }
 
@@ -1152,6 +1152,7 @@ impl Session {
         self.layer = s.layer;
         self.selection = s.selection;
         self.floating = s.floating;
+        self.layer_clipboard.restored(self.origin, &self.doc);
         self.dl_cache.replace(None);
     }
 
