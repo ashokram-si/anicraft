@@ -512,69 +512,108 @@ fn visit_refs_in(tl: &Timeline, f: &mut impl FnMut(LibraryItem), depth: usize) {
 }
 
 /// `tl` with new layer and element ids from `alloc`, every reference to them (layer parents,
-/// the layers they are parented to, motion tween targets, bone ends) following. An element
-/// keeps one id across keyframes, as tweens need. A reference video's placeholder gets its own too.
+/// the layers they are parented to, motion tween targets, bone ends) following, inside groups
+/// too. An element keeps one id across keyframes, as tweens need, and so does what a group holds.
+/// A reference video's placeholder gets its own too.
 pub fn fresh_ids(tl: &Timeline, alloc: &mut dyn FnMut() -> u64) -> Timeline {
-    let mut layers: HashMap<LayerId, LayerId> = HashMap::new();
-    let mut elements: HashMap<ElementId, ElementId> = HashMap::new();
-    for l in &tl.layers {
-        layers.entry(l.id).or_insert_with(|| LayerId(alloc()));
-        for k in &l.keyframes {
-            for e in &k.elements {
-                elements.entry(e.id).or_insert_with(|| ElementId(alloc()));
+    let mut ids = FreshIds::default();
+    ids.collect(tl, alloc, 0);
+    let mut out = tl.clone();
+    ids.renew(&mut out, 0);
+    out
+}
+
+/// What each id of a timeline becomes in a copy of it.
+#[derive(Default)]
+struct FreshIds {
+    layers: HashMap<LayerId, LayerId>,
+    elements: HashMap<ElementId, ElementId>,
+    bones: HashMap<BoneId, BoneId>,
+}
+
+impl FreshIds {
+    fn collect(&mut self, tl: &Timeline, alloc: &mut dyn FnMut() -> u64, depth: usize) {
+        for l in &tl.layers {
+            self.layers.entry(l.id).or_insert_with(|| LayerId(alloc()));
+            for e in l.keyframes.iter().flat_map(|k| &k.elements) {
+                self.elements.entry(e.id).or_insert_with(|| ElementId(alloc()));
+                if let ElementKind::Group { members } = &e.kind
+                    && depth < crate::MAX_GROUP_DEPTH
+                {
+                    self.collect(members, alloc, depth + 1);
+                }
+            }
+            if let Some(v) = &l.video {
+                self.elements.entry(v.id).or_insert_with(|| ElementId(alloc()));
+            }
+            for b in l.armature.iter().flat_map(|a| &a.bones) {
+                // A bone's id is its own in the whole document; poses and skins go by it.
+                self.bones.entry(b.id).or_insert_with(|| BoneId(alloc()));
+                // The joint nodes of bones inside shapes: ids that no element has.
+                if b.shape.is_some() {
+                    self.elements.entry(b.child).or_insert_with(|| ElementId(alloc()));
+                }
             }
         }
-        // The joint nodes of bones inside shapes: ids that no element has.
-        for b in l.armature.iter().flat_map(|a| &a.bones).filter(|b| b.shape.is_some()) {
-            elements.entry(b.child).or_insert_with(|| ElementId(alloc()));
-        }
     }
-    let el = |id: ElementId| elements.get(&id).copied().unwrap_or(id);
-    let out = tl
-        .layers
-        .iter()
-        .map(|l| {
-            let mut l = (**l).clone();
-            l.id = layers.get(&l.id).copied().unwrap_or(l.id);
-            l.parent = l.parent.map(|p| layers.get(&p).copied().unwrap_or(p));
-            l.rig_parent = l.rig_parent.map(|p| layers.get(&p).copied().unwrap_or(p));
+
+    fn layer(&self, id: LayerId) -> LayerId {
+        self.layers.get(&id).copied().unwrap_or(id)
+    }
+
+    fn element(&self, id: ElementId) -> ElementId {
+        self.elements.get(&id).copied().unwrap_or(id)
+    }
+
+    fn bone(&self, id: BoneId) -> BoneId {
+        self.bones.get(&id).copied().unwrap_or(id)
+    }
+
+    fn renew(&self, tl: &mut Timeline, depth: usize) {
+        for l in &mut tl.layers {
+            let l = Arc::make_mut(l);
+            l.id = self.layer(l.id);
+            l.parent = l.parent.map(|p| self.layer(p));
+            l.rig_parent = l.rig_parent.map(|p| self.layer(p));
             if let Some(v) = &mut l.video {
-                Arc::make_mut(v).id = ElementId(alloc());
+                let v = Arc::make_mut(v);
+                v.id = self.element(v.id);
             }
             if let Some(a) = &mut l.armature {
                 let a = Arc::make_mut(a);
-                // A bone's id is its own in the whole document; poses and skins go by it.
-                let bones: HashMap<BoneId, BoneId> = a.bones.iter().map(|b| (b.id, BoneId(alloc()))).collect();
-                let bone = |id: BoneId| bones.get(&id).copied().unwrap_or(id);
-                for j in l.keyframes.iter_mut().filter(|k| !k.pose.is_empty()).flat_map(|k| &mut Arc::make_mut(k).pose.0) {
-                    j.bone = bone(j.bone);
-                }
                 for i in a.skins.iter_mut().flat_map(|k| &mut k.points).flat_map(|p| &mut p.bones) {
-                    i.0 = bone(i.0);
+                    i.0 = self.bone(i.0);
                 }
                 for b in &mut a.bones {
-                    b.id = bone(b.id);
-                    b.parent = el(b.parent);
-                    b.child = el(b.child);
-                    b.shape = b.shape.map(el);
+                    b.id = self.bone(b.id);
+                    b.parent = self.element(b.parent);
+                    b.child = self.element(b.child);
+                    b.shape = b.shape.map(|s| self.element(s));
                 }
                 for k in &mut a.skins {
-                    k.shape = el(k.shape);
+                    k.shape = self.element(k.shape);
                 }
             }
             for k in &mut l.keyframes {
                 let k = Arc::make_mut(k);
+                for j in &mut k.pose.0 {
+                    j.bone = self.bone(j.bone);
+                }
                 for e in &mut k.elements {
-                    Arc::make_mut(e).id = el(e.id);
+                    let e = Arc::make_mut(e);
+                    e.id = self.element(e.id);
+                    if let ElementKind::Group { members } = &mut e.kind
+                        && depth < crate::MAX_GROUP_DEPTH
+                    {
+                        self.renew(members, depth + 1);
+                    }
                 }
                 if let Some(m) = &mut k.motion {
-                    m.target = el(m.target);
+                    m.target = self.element(m.target);
                 }
             }
-            Arc::new(l)
-        })
-        .collect();
-    Timeline { layers: out }
+        }
+    }
 }
 
 #[cfg(test)]

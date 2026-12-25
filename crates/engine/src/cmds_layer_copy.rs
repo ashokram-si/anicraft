@@ -114,7 +114,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let here = clip.carried.origin == s.origin;
     if clip.carried.cut && !here {
-        return Err(EngineError::State("these layers use too many Library items to paste into another document".into()));
+        return Err(EngineError::State("these layers use Library items that couldn't be copied with them, so they can only be pasted into their own document".into()));
     }
     if crate::transfer::would_nest(s, &clip.carried) {
         return Err(EngineError::State("a symbol can't be pasted inside itself".into()));

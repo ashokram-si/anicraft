@@ -40,7 +40,8 @@ pub struct Carried {
     pub symbols: Vec<Arc<Symbol>>,
     pub bitmaps: Vec<Arc<Bitmap>>,
     pub sounds: Vec<Arc<Sound>>,
-    /// The artwork uses more than a copy carries: some of it is missing here.
+    /// The artwork uses something that isn't here: more than a copy carries, or an item the
+    /// Library didn't have.
     pub cut: bool,
 }
 
@@ -64,6 +65,9 @@ fn element_refs(e: &Element, f: &mut impl FnMut(LibraryItem), depth: usize) {
             for k in members.layers.iter().flat_map(|l| l.keyframes.iter()) {
                 for m in &k.elements {
                     element_refs(m, f, depth + 1);
+                }
+                if let Some(snd) = &k.sound {
+                    f(LibraryItem::Sound(snd.sound));
                 }
             }
         }
@@ -93,12 +97,21 @@ pub(crate) fn carry(s: &Session, roots: &[Element], sounds: impl IntoIterator<It
         seen.insert(item);
         match item {
             LibraryItem::Symbol(id) => {
-                let Some(sym) = s.doc.library.iter().find(|x| x.id == id) else { continue };
+                let Some(sym) = s.doc.library.iter().find(|x| x.id == id) else {
+                    out.cut = true;
+                    continue;
+                };
                 anicraft_doc::library::visit_refs(&sym.timeline, |i| items.push(i));
                 out.symbols.push(sym.clone());
             }
-            LibraryItem::Bitmap(id) => out.bitmaps.extend(s.doc.bitmaps.iter().find(|b| b.id == id).cloned()),
-            LibraryItem::Sound(id) => out.sounds.extend(s.doc.sounds.iter().find(|x| x.id == id).cloned()),
+            LibraryItem::Bitmap(id) => match s.doc.bitmaps.iter().find(|b| b.id == id) {
+                Some(b) => out.bitmaps.push(b.clone()),
+                None => out.cut = true,
+            },
+            LibraryItem::Sound(id) => match s.doc.sounds.iter().find(|x| x.id == id) {
+                Some(x) => out.sounds.push(x.clone()),
+                None => out.cut = true,
+            },
             // Artwork never refers to a data table (bindings do, and they aren't copied).
             LibraryItem::Data(_) => {}
         }
@@ -179,7 +192,11 @@ impl IdMap {
 /// Moves the document's id counter past every id `sym` uses inside, so new ids stay unique.
 fn ids_past(max_id: &mut u64, sym: &Symbol) {
     *max_id = (*max_id).max(sym.id.0);
-    for l in &sym.timeline.layers {
+    timeline_ids_past(max_id, &sym.timeline, 0);
+}
+
+fn timeline_ids_past(max_id: &mut u64, tl: &Timeline, depth: usize) {
+    for l in &tl.layers {
         *max_id = (*max_id).max(l.id.0);
         if let Some(v) = &l.video {
             *max_id = (*max_id).max(v.id.0);
@@ -189,6 +206,11 @@ fn ids_past(max_id: &mut u64, sym: &Symbol) {
         }
         for e in l.keyframes.iter().flat_map(|k| k.elements.iter()) {
             *max_id = (*max_id).max(e.id.0);
+            if let ElementKind::Group { members } = &e.kind
+                && depth < anicraft_doc::MAX_GROUP_DEPTH
+            {
+                timeline_ids_past(max_id, members, depth + 1);
+            }
         }
     }
 }

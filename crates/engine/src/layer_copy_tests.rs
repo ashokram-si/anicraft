@@ -2,10 +2,11 @@
 //! items it takes into another document.
 
 use crate::Session;
-use anicraft_doc::{LayerId, LayerKind, MAX_LAYER_DEPTH};
+use anicraft_doc::{ElementKind, FrameSound, LayerId, LayerKind, MAX_LAYER_DEPTH, Sound, SoundId, Timeline};
 use anicraft_geom::Affine;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
@@ -332,6 +333,69 @@ fn layers_that_use_more_than_a_copy_carries_are_not_pasted_elsewhere() {
     other.take_shared(&mut s);
     let before = other.doc.clone();
     let err = other.execute("layer.paste", &json!({})).unwrap_err().to_string();
-    assert!(err.contains("too many Library items"), "{err}");
+    assert!(err.contains("only be pasted into their own document"), "{err}");
     assert_eq!(other.doc, before);
+}
+
+/// Artwork can name a Library item that isn't there. In another document that id is something
+/// else, so the layers stay where they were copied.
+#[test]
+fn layers_that_use_a_missing_library_item_are_not_pasted_elsewhere() {
+    let (mut s, [a, ..]) = three();
+    draw_box(&mut s, a, 10.0);
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}));
+    s.doc.library.clear();
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    let mut other = Session::default();
+    other.take_shared(&mut s);
+    let before = other.doc.clone();
+    let err = other.execute("layer.paste", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("only be pasted into their own document"), "{err}");
+    assert_eq!(other.doc, before);
+    s.take_shared(&mut other);
+    run(&mut s, "layer.paste", json!({}));
+}
+
+/// What a group holds is renewed with it, and a sound that only its keyframes use comes along.
+#[test]
+fn a_pasted_group_has_ids_of_its_own_and_its_sounds() {
+    fn ids(tl: &Timeline, out: &mut Vec<u64>) {
+        for l in &tl.layers {
+            out.push(l.id.0);
+            for e in l.keyframes.iter().flat_map(|k| &k.elements) {
+                out.push(e.id.0);
+                if let ElementKind::Group { members } = &e.kind {
+                    ids(members, out);
+                }
+            }
+        }
+    }
+    let of = |s: &Session, id: LayerId| {
+        let mut out = Vec::new();
+        ids(&Timeline { layers: vec![s.timeline().layers.iter().find(|l| l.id == id).unwrap().clone()] }, &mut out);
+        out
+    };
+    let (mut s, [a, ..]) = three();
+    draw_box(&mut s, a, 10.0);
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.group", json!({}));
+    let sound = SoundId(s.doc.alloc_id());
+    s.doc.sounds.push(Arc::new(Sound::from_data(sound, "Beat", crate::cmds_sound::test_wav(8000, &[0.5; 8])).unwrap()));
+    let layer = Arc::make_mut(&mut s.doc.scenes[0]).timeline.layers.iter_mut().find(|l| l.id == a).unwrap();
+    let k = Arc::make_mut(&mut Arc::make_mut(layer).keyframes[0]);
+    let ElementKind::Group { members } = &mut Arc::make_mut(&mut k.elements[0]).kind else { panic!("no group") };
+    Arc::make_mut(&mut Arc::make_mut(&mut members.layers[0]).keyframes[0]).sound = Some(FrameSound::new(sound));
+    let own = of(&s, a);
+    assert!(own.len() > 3, "the layer, the group, and what it holds: {own:?}");
+    let copy = made(&run(&mut s, "layer.duplicate", json!({"layer": a.0})));
+    let came = of(&s, copy);
+    assert_eq!(came.len(), own.len());
+    assert!(came.iter().all(|id| !own.contains(id)), "{own:?} {came:?}");
+    run(&mut s, "layer.copy", json!({"layer": a.0}));
+    let mut other = Session::default();
+    other.take_shared(&mut s);
+    let pasted = made(&run(&mut other, "layer.paste", json!({})));
+    assert!(of(&other, pasted).iter().all(|id| *id < other.doc.next_id), "nothing made later takes an id inside the group");
+    assert_eq!(other.doc.sounds.len(), 1);
 }
