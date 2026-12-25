@@ -12,7 +12,7 @@
 use crate::cmds_timeline::layer_targets;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
-use anicraft_doc::{Document, Element, Layer, LayerId, LayerKind, SoundId, Timeline, library::fresh_ids};
+use anicraft_doc::{Element, Layer, LayerId, LayerKind, SoundId, Timeline, library::fresh_ids};
 use anicraft_geom::Affine;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -62,19 +62,17 @@ pub struct LayerClipboard {
 }
 
 impl LayerClipboard {
-    /// The document went back to `doc`, in its history. A layer that isn't there any more gives
-    /// its id to the next new one, which the copies must not follow instead: they stay where they
-    /// showed.
-    pub(crate) fn restored(&mut self, origin: u64, doc: &Document) {
-        if self.carried.origin != origin || self.spaces.is_empty() {
+    /// The document `origin` was edited, from a state where the next new item got the id `next_id`.
+    ///
+    /// Undo can take away a layer the copies follow, and its id is free again. Redo brings that
+    /// layer back, and the copies follow it as before. After an edit instead it never returns,
+    /// and a new layer can get its id: the copies stay where they showed, and never follow that.
+    pub(crate) fn edited(&mut self, origin: u64, next_id: u64) {
+        if self.carried.origin != origin {
             return;
         }
-        let timelines = || doc.scenes.iter().map(|x| &x.timeline).chain(doc.library.iter().map(|x| &x.timeline));
         for l in &mut self.layers {
-            if let Some(r) = l.rig_parent
-                && self.spaces.iter().any(|(id, _)| *id == l.id)
-                && !timelines().any(|tl| tl.layer(r).is_some())
-            {
+            if l.rig_parent.is_some_and(|r| r.0 >= next_id) && self.spaces.iter().any(|(id, _)| *id == l.id) {
                 stop_following(Arc::make_mut(l), &self.spaces);
             }
         }

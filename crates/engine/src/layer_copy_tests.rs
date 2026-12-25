@@ -177,9 +177,9 @@ fn a_layer_pasted_without_its_parent_stays_where_it_showed() {
     assert_eq!(shown(&s, id, 0), want);
 }
 
-/// Undo takes the parent's id back, and the next new layer gets it.
-#[test]
-fn a_pasted_layer_never_follows_a_layer_that_took_the_id_of_its_parent() {
+/// A layer that follows another one, copied without it: the document, the layer, the one it
+/// follows, and where it shows.
+fn copied_without_its_parent() -> (Session, LayerId, Affine) {
     let (mut s, [_, hand, _]) = three();
     draw_box(&mut s, hand, 200.0);
     let arm = new_layer(&mut s, "Arm");
@@ -189,13 +189,57 @@ fn a_pasted_layer_never_follows_a_layer_that_took_the_id_of_its_parent() {
     run(&mut s, "element.set_transform", json!({"rotation": 30, "x": 150}));
     let want = shown(&s, hand, 0);
     run(&mut s, "layer.copy", json!({"layer": hand.0}));
+    (s, arm, want)
+}
+
+/// Goes back to before the layer `id` was made, and says how many steps that took.
+fn undo_layer(s: &mut Session, id: LayerId) -> usize {
+    let mut steps = 0;
+    while s.timeline().layer(id).is_some() {
+        s.undo().unwrap();
+        steps += 1;
+    }
+    steps
+}
+
+/// Redo brings the parent itself back, however often Undo took it away.
+#[test]
+fn a_pasted_layer_follows_its_parent_again_after_undo_and_redo() {
+    let (mut s, arm, _) = copied_without_its_parent();
+    for _ in 0..2 {
+        for _ in 0..undo_layer(&mut s, arm) {
+            s.redo().unwrap();
+        }
+    }
+    // Edits made while it is there change nothing, the first paste included.
+    new_layer(&mut s, "New");
+    for _ in 0..2 {
+        let id = made(&run(&mut s, "layer.paste", json!({})));
+        assert_eq!(s.timeline().layer(id).unwrap().rig_parent, Some(arm));
+    }
+}
+
+/// The commands of a macro or a plug-in are one step, which is recorded only at its end.
+#[test]
+fn a_new_layer_of_the_same_step_is_not_followed_either() {
+    let (mut s, arm, want) = copied_without_its_parent();
+    undo_layer(&mut s, arm);
+    let new = made(&s.execute_nested("layer.new", &json!({})).unwrap());
+    assert_eq!(new, arm, "the new layer has the id the parent had");
+    let id = made(&s.execute_nested("layer.paste", &json!({})).unwrap());
+    assert_eq!(s.timeline().layer(id).unwrap().rig_parent, None);
+    assert_eq!(shown(&s, id, 0), want);
+}
+
+/// Undo takes the parent's id back, and the next new layer gets it.
+#[test]
+fn a_pasted_layer_never_follows_a_layer_that_took_the_id_of_its_parent() {
+    let (mut s, arm, want) = copied_without_its_parent();
     // One step back the parent is still there, and a paste follows it.
     s.undo().unwrap();
     let id = made(&run(&mut s, "layer.paste", json!({})));
     assert_eq!(s.timeline().layer(id).unwrap().rig_parent, Some(arm));
-    while s.timeline().layer(arm).is_some() {
-        s.undo().unwrap();
-    }
+    undo_layer(&mut s, arm);
     let new = new_layer(&mut s, "New");
     assert_eq!(new, arm, "the new layer has the id the parent had");
     let id = made(&run(&mut s, "layer.paste", json!({})));

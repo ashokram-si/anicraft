@@ -54,6 +54,19 @@ pub(crate) struct Brought {
     sounds: Vec<Pair<Sound>>,
 }
 
+#[cfg(test)]
+impl Brought {
+    /// Fills the memory of bitmaps and sounds: the next one of each makes the session forget the others.
+    pub(crate) fn fill(&mut self) {
+        while let Some(Pair { from, here, .. }) = self.bitmaps.first().filter(|_| self.bitmaps.len() < MAX_REMEMBERED) {
+            self.bitmaps.push(Pair { origin: 0, from: from.clone(), here: here.clone() });
+        }
+        while let Some(Pair { from, here, .. }) = self.sounds.first().filter(|_| self.sounds.len() < MAX_REMEMBERED) {
+            self.sounds.push(Pair { origin: 0, from: from.clone(), here: here.clone() });
+        }
+    }
+}
+
 /// An item brought in from the document `origin`: as it was there, and as it is here.
 struct Pair<T> {
     origin: u64,
@@ -258,10 +271,10 @@ struct Earlier {
     held: Vec<(LibraryItem, LibraryItem)>,
 }
 
-/// The carried symbols that were brought in before and are used again, with what they are called
-/// here. Such a symbol is the same there and here as it was then, and so is everything it holds:
+/// What is here already of what `c` carries, and what it is called here: the bitmaps and sounds,
+/// and the symbols that were brought in before and are used again. Such a symbol is the same there and here as it was then, and so is everything it holds:
 /// a changed one inside it would come in beside the old one, and one paste would show both.
-fn reused(s: &Session, c: &Carried) -> HashMap<SymbolId, SymbolId> {
+fn here_already(s: &Session, c: &Carried) -> IdMap {
     let library: HashSet<*const Symbol> = s.doc.library.iter().map(Arc::as_ptr).collect();
     let mut before: HashMap<*const Symbol, Vec<&Arc<Symbol>>> = HashMap::new();
     for b in s.brought.symbols.iter().filter(|b| b.origin == c.origin && library.contains(&Arc::as_ptr(&b.here))) {
@@ -314,7 +327,7 @@ fn reused(s: &Session, c: &Carried) -> HashMap<SymbolId, SymbolId> {
             }
         }
     }
-    is
+    IdMap { symbols: is, bitmaps, sounds }
 }
 
 /// Whether pasting the artwork `c` was copied with would put an open symbol inside itself. Goes by
@@ -324,7 +337,7 @@ pub(crate) fn would_nest(s: &Session, c: &Carried) -> bool {
         return false;
     }
     let carried: HashMap<SymbolId, &Arc<Symbol>> = c.symbols.iter().map(|x| (x.id, x)).collect();
-    let reused = reused(s, c);
+    let reused = here_already(s, c).symbols;
     let mut todo = c.placed.clone();
     let mut seen = HashSet::new();
     while let Some(id) = todo.pop() {
@@ -353,9 +366,10 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         same_document(s, c);
         return IdMap::default();
     }
-    let mut map = IdMap { symbols: reused(s, c), ..IdMap::default() };
+    // Decided once: what comes in below can make the session forget what it brought in before.
+    let mut map = here_already(s, c);
     for b in &c.bitmaps {
-        let id = bitmap_here(s, c.origin, b).unwrap_or_else(|| {
+        map.bitmaps.entry(b.id).or_insert_with(|| {
             let mut copy = (**b).clone();
             copy.id = BitmapId(s.doc.alloc_id());
             copy.name = s.doc.unique_name(None, &b.name);
@@ -365,10 +379,9 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
             remember(&mut s.brought.bitmaps, c.origin, b, here);
             id
         });
-        map.bitmaps.insert(b.id, id);
     }
     for x in &c.sounds {
-        let id = sound_here(s, c.origin, x).unwrap_or_else(|| {
+        map.sounds.entry(x.id).or_insert_with(|| {
             let mut copy = (**x).clone();
             copy.id = SoundId(s.doc.alloc_id());
             copy.name = s.doc.unique_name(None, &x.name);
@@ -378,7 +391,6 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
             remember(&mut s.brought.sounds, c.origin, x, here);
             id
         });
-        map.sounds.insert(x.id, id);
     }
     // Symbols: first what each is called here (they refer to each other), then the symbols.
     let mut fresh: Vec<(&Arc<Symbol>, SymbolId)> = Vec::new();

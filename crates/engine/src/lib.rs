@@ -754,6 +754,7 @@ impl Session {
     /// the last step; an unchanged document records nothing and forgets them.
     fn record(&mut self, mut before: Snapshot) {
         if self.doc != before.doc {
+            self.layer_clipboard.edited(self.origin, before.doc.next_id);
             before.commands = self.rec.take();
             self.history.record(before, &self.doc);
         } else {
@@ -1102,6 +1103,7 @@ impl Session {
             Ok(v) => {
                 // Later requests must see this change (display list, hit tests): new state.
                 if self.doc != before.doc {
+                    self.layer_clipboard.edited(self.origin, before.doc.next_id);
                     self.state = history::fresh_state();
                 }
                 self.fix_selection();
@@ -1152,7 +1154,6 @@ impl Session {
         self.layer = s.layer;
         self.selection = s.selection;
         self.floating = s.floating;
-        self.layer_clipboard.restored(self.origin, &self.doc);
         self.dl_cache.replace(None);
     }
 

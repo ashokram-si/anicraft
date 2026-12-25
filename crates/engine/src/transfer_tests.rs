@@ -2,7 +2,7 @@
 
 use crate::Session;
 use anicraft_doc::video::VideoRef;
-use anicraft_doc::{ElementId, ElementKind, FrameSound, LibraryItem, Paint, Sound, SoundId, SymbolId};
+use anicraft_doc::{BitmapId, ElementId, ElementKind, FrameSound, LibraryItem, Paint, Sound, SoundId, SymbolId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -233,26 +233,28 @@ fn a_bitmap_fill_comes_along_once() {
     assert_eq!(px(&b, 300, 300), RED);
 }
 
+/// A document with a symbol, "Dot", that holds the picture "dot.png" in `colour` and the sound "Blip".
+fn with_picture(dir: &std::path::Path, colour: [u8; 4]) -> Session {
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("dot.png");
+    std::fs::write(&file, anicraft_render::encode_png(4, 4, &colour.repeat(16)).unwrap()).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.import", json!({"path": file.display().to_string()}));
+    let id = SoundId(s.doc.alloc_id());
+    s.doc.sounds.push(Arc::new(Sound::from_data(id, "Blip", crate::cmds_sound::test_wav(8000, &[f32::from(colour[0]) / 510.0; 8])).unwrap()));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Dot"}));
+    let tl = &mut Arc::make_mut(&mut s.doc.library[0]).timeline;
+    Arc::make_mut(&mut Arc::make_mut(&mut tl.layers[0]).keyframes[0]).sound = Some(FrameSound::new(id));
+    s
+}
+
 /// A picture or sound gets another name when the document has a different one with its name. The symbol that holds it is
 /// still used again.
 #[test]
 fn a_symbol_is_used_again_when_what_it_holds_got_another_name() {
     let dir = std::env::temp_dir().join(format!("anicraft-transfer-names-{}", std::process::id()));
-    let with_picture = |colour: [u8; 4]| {
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("dot.png");
-        std::fs::write(&file, anicraft_render::encode_png(4, 4, &colour.repeat(16)).unwrap()).unwrap();
-        let mut s = Session::default();
-        run(&mut s, "file.import", json!({"path": file.display().to_string()}));
-        let id = SoundId(s.doc.alloc_id());
-        s.doc.sounds.push(Arc::new(Sound::from_data(id, "Blip", crate::cmds_sound::test_wav(8000, &[f32::from(colour[0]) / 510.0; 8])).unwrap()));
-        run(&mut s, "edit.select_all", json!({}));
-        run(&mut s, "modify.convert_to_symbol", json!({"name": "Dot"}));
-        let tl = &mut Arc::make_mut(&mut s.doc.library[0]).timeline;
-        Arc::make_mut(&mut Arc::make_mut(&mut tl.layers[0]).keyframes[0]).sound = Some(FrameSound::new(id));
-        s
-    };
-    let (mut a, mut b) = (with_picture([255, 0, 0, 255]), with_picture([0, 0, 255, 255]));
+    let (mut a, mut b) = (with_picture(&dir, [255, 0, 0, 255]), with_picture(&dir, [0, 0, 255, 255]));
     let _ = std::fs::remove_dir_all(&dir);
     run(&mut a, "edit.select_all", json!({}));
     run(&mut a, "edit.copy", json!({}));
@@ -271,6 +273,33 @@ fn a_symbol_is_used_again_when_what_it_holds_got_another_name() {
     assert_eq!(count(&b), (3, 3, 2));
     run(&mut b, "edit.paste", json!({"x": 450, "y": 300}));
     assert_eq!(count(&b), (3, 3, 2));
+}
+
+/// The session can forget what it brought in while a paste brings in more. One paste still uses one copy of an item.
+#[test]
+fn a_paste_that_fills_the_memory_uses_one_copy_of_each_item() {
+    let dir = std::env::temp_dir().join(format!("anicraft-transfer-full-{}", std::process::id()));
+    let (mut a, mut b) = (with_picture(&dir, [255, 0, 0, 255]), with_picture(&dir, [0, 0, 255, 255]));
+    let _ = std::fs::remove_dir_all(&dir);
+    run(&mut a, "edit.select_all", json!({}));
+    run(&mut a, "edit.copy", json!({}));
+    b.take_shared(&mut a);
+    run(&mut b, "edit.paste", json!({"x": 300, "y": 300}));
+    let (picture, sound) = (b.doc.bitmaps[1].id, b.doc.sounds[1].id);
+    b.brought.fill();
+    // A new picture and a new sound come first, then those the symbol holds.
+    let mut carried = b.clipboard.carried.clone();
+    let mut new = (*carried.bitmaps[0]).clone();
+    (new.id, new.name) = (BitmapId(9001), "new.png".into());
+    carried.bitmaps.insert(0, Arc::new(new));
+    let mut new = (*carried.sounds[0]).clone();
+    (new.id, new.name) = (SoundId(9002), "New".into());
+    carried.sounds.insert(0, Arc::new(new));
+    let symbols = b.doc.library.len();
+    crate::transfer::bring(&mut b, &carried);
+    assert_eq!(b.doc.library.len(), symbols, "the symbol is used again");
+    assert_eq!((b.doc.bitmaps.len(), b.doc.sounds.len()), (3, 3), "only the new picture and sound came");
+    assert_eq!((b.doc.bitmaps[1].id, b.doc.sounds[1].id), (picture, sound));
 }
 
 #[test]
