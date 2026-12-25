@@ -12,6 +12,7 @@
 
 use crate::Session;
 use anicraft_doc::{Bitmap, BitmapId, Element, ElementKind, Keyframe, LibraryItem, Paint, Sound, SoundId, Symbol, SymbolId, Timeline};
+use anicraft_doc::library::fresh_ids;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -180,6 +181,12 @@ fn ids_past(max_id: &mut u64, sym: &Symbol) {
     *max_id = (*max_id).max(sym.id.0);
     for l in &sym.timeline.layers {
         *max_id = (*max_id).max(l.id.0);
+        if let Some(v) = &l.video {
+            *max_id = (*max_id).max(v.id.0);
+        }
+        for b in l.armature.iter().flat_map(|a| &a.bones) {
+            *max_id = (*max_id).max(b.id.0).max(b.child.0);
+        }
         for e in l.keyframes.iter().flat_map(|k| k.elements.iter()) {
             *max_id = (*max_id).max(e.id.0);
         }
@@ -265,13 +272,13 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         });
         map.symbols.insert(sym.id, id);
     }
-    let mut max_id = 0u64;
     for (sym, id) in fresh {
         let mut copy = (**sym).clone();
         copy.id = id;
         copy.name = s.doc.unique_name(None, &sym.name);
         map.timeline_in(&mut copy.timeline, 0);
-        ids_past(&mut max_id, &copy);
+        // What it holds has ids of the other document, which this one may use for something else.
+        copy.timeline = fresh_ids(&copy.timeline, &mut || s.doc.alloc_id());
         let here = Arc::new(copy);
         s.doc.library.push(here.clone());
         if s.brought.len() >= MAX_REMEMBERED {
@@ -279,7 +286,6 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         }
         s.brought.push(Brought { origin: c.origin, from: sym.clone(), here });
     }
-    s.doc.next_id = s.doc.next_id.max(max_id.saturating_add(1));
     map
 }
 

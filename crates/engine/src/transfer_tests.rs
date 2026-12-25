@@ -1,8 +1,10 @@
 //! Copy in one document, paste in another (ADR 0112): the Library items come along.
 
 use crate::Session;
-use anicraft_doc::{ElementKind, Paint, SymbolId};
+use anicraft_doc::video::VideoRef;
+use anicraft_doc::{ElementId, ElementKind, Paint, SymbolId};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"))
@@ -52,6 +54,31 @@ fn a_symbol_pasted_into_another_document_comes_along_renamed_on_a_clash() {
     run(&mut b, "edit.redo", json!({}));
     let inside: Vec<u64> = b.doc.library[1].timeline.layers.iter().flat_map(|l| std::iter::once(l.id.0).chain(l.keyframes.iter().flat_map(|k| k.elements.iter().map(|e| e.id.0)))).collect();
     assert!(inside.iter().all(|id| *id < b.doc.next_id), "{inside:?} < {}", b.doc.next_id);
+}
+
+/// Two documents count ids alike, so what a symbol holds gets ids of its own here: a reference video's pictures are kept
+/// by its id, and two with the same one would show each other's.
+#[test]
+fn what_a_pasted_symbol_holds_has_ids_of_its_own() {
+    let with_video = |colour| {
+        let mut s = with_box(colour);
+        let id = ElementId(s.doc.alloc_id());
+        let video = VideoRef { id, path: "walk.mp4".into(), width: 640, height: 360, transform: Default::default(), start: 0, offset: 0.0, duration: 2.0 };
+        Arc::make_mut(&mut Arc::make_mut(&mut s.doc.library[0]).timeline.layers[0]).video = Some(Arc::new(video));
+        s
+    };
+    let (mut a, mut b) = (with_video("#ff0000"), with_video("#0000ff"));
+    let inside = |s: &Session, i: usize| -> Vec<u64> {
+        let layers = &s.doc.library[i].timeline.layers;
+        layers.iter().flat_map(|l| [l.id.0, l.video.as_ref().unwrap().id.0].into_iter().chain(l.keyframes.iter().flat_map(|k| k.elements.iter().map(|e| e.id.0)))).collect()
+    };
+    assert_eq!(inside(&a, 0), inside(&b, 0));
+    run(&mut a, "edit.copy", json!({}));
+    b.take_shared(&mut a);
+    run(&mut b, "edit.paste", json!({}));
+    let (own, came) = (inside(&b, 0), inside(&b, 1));
+    assert_eq!(own.len(), came.len());
+    assert!(came.iter().all(|id| !own.contains(id) && *id < b.doc.next_id), "{own:?} {came:?}");
 }
 
 #[test]
