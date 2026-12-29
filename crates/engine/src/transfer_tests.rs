@@ -331,3 +331,24 @@ fn taking_the_editors_share_leaves_each_document_its_own() {
     run(&mut a, "file.new", json!({"confirm": true}));
     assert_ne!(a.origin, was);
 }
+
+/// #1079: a data binding finds its instance by id, so what is inside a pasted symbol can't keep
+/// ids this document already uses.
+#[test]
+fn a_binding_here_leaves_the_inside_of_a_pasted_symbol_alone() {
+    for (copy, paste) in [("edit.copy", "edit.paste_in_place"), ("timeline.copy_frames", "timeline.paste_frames")] {
+        let mut a = with_box("#ff0000");
+        let inner = a.elements_on(a.layer)[0].id;
+        run(&mut a, "modify.convert_to_symbol", json!({"name": "Outer"}));
+        run(&mut a, copy, json!({}));
+        let mut b = with_box("#0000ff");
+        assert_eq!(b.elements_on(b.layer)[0].id, inner, "each document counts its own ids");
+        run(&mut b, "data.set_table", json!({"name": "T", "columns": [{"name": "x", "values": [900]}]}));
+        run(&mut b, "data.bind", json!({"property": "x", "table": "T", "column": "x"}));
+        assert_ne!(px(&b, 150, 150), BLUE, "the binding moves this document's box");
+        run(&mut b, "layer.new", json!({}));
+        b.take_shared(&mut a);
+        run(&mut b, paste, json!({}));
+        assert_eq!(px(&b, 150, 150), RED, "{paste}: the pasted box stays where it was copied");
+    }
+}
