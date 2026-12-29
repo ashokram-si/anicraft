@@ -274,6 +274,12 @@ pub fn focused_region(ctx: &egui::Context) -> Option<Region> {
     order.into_iter().find(|r| anchor_of(ctx, *r).is_some_and(|a| a.rect.contains(at)))
 }
 
+pub(crate) fn focus_region(ctx: &egui::Context, region: Region) {
+    if let Some(anchor) = anchor_of(ctx, region) {
+        ctx.memory_mut(|m| m.request_focus(anchor.id));
+    }
+}
+
 /// Moves keyboard focus to the next or previous panel's anchor. Returns the panel, or `None`
 /// when no panel has drawn yet.
 pub fn cycle_focus(ctx: &egui::Context, from: Option<Region>, forward: bool) -> Option<Region> {
@@ -397,6 +403,62 @@ mod tests {
         audit(&t).into_iter().map(|m| format!("[{name}] {m}")).collect()
     }
 
+    #[test]
+    fn floating_tools_has_two_columns_at_its_minimum_and_reflows_when_widened() {
+        use crate::dock::{Panel, Target};
+
+        let tool_rows = |wide, language: &str| {
+            let (t, app, _) = tree(|a, ctx| {
+                a.prefs.language = language.to_string();
+                a.apply_prefs(ctx);
+                a.dock.move_to(Panel::Tools, Target::Float(Some([480.0, 160.0])));
+                let window = &mut a.dock.floating[0];
+                window.size[0] = window.min_width() + if wide { 100.0 } else { 0.0 };
+                let saved = serde_json::to_string(&a.dock).expect("save workspace layout");
+                a.dock = serde_json::from_str(&saved).expect("reopen workspace layout");
+                a.dock.tidy();
+            });
+            let bounds = |label: &str| {
+                t.nodes.iter()
+                    .filter(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+                    .find_map(|(_, n)| n.bounds())
+                    .unwrap_or_else(|| panic!("{label} missing from the floating Tools accessibility tree"))
+            };
+            let tool = |tool: crate::app::Tool| {
+                let label = tr!("{tool} tool", tool = crate::i18n::t(tool.label()));
+                bounds(&with_key(&label, app.keymap.primary(crate::keymap::tool_id(tool))))
+            };
+            // Grouped tools expose only their slot's face until the flyout opens, so
+            // measure the first three slots: Selection, Transform and Lasso.
+            let first = tool(crate::app::Tool::Select);
+            let second = tool(crate::app::Tool::Transform);
+            let third = tool(crate::app::Tool::Lasso);
+            assert_eq!(first.y0, second.y0);
+            assert!(first.x0 < second.x0);
+            let header = app.dock_view.drawn.iter().find(|d| d.first == Panel::Tools).expect("Tools floating").header;
+            let panel = crate::i18n::t(Panel::Tools.label());
+            for label in [panel, tr!("Dock"), tr!("Window grip: drag to dock this window"), &tr!("{panel} panel menu", panel = panel)] {
+                let r = bounds(label);
+                assert!(r.x0 >= f64::from(header.left()) && r.x1 <= f64::from(header.right()), "{label} extends past the header: {r:?}");
+            }
+            if !wide {
+                let tab = bounds(panel);
+                let dock = bounds(tr!("Dock"));
+                let menu = bounds(&tr!("{panel} panel menu", panel = panel));
+                assert!(dock.x1 <= menu.x0, "Dock leaves room for the panel menu ({language}): {dock:?}, {menu:?}");
+                assert!(tab.y0 < dock.y0 && (tab.x0 - dock.x0).abs() < 0.5, "Dock aligns below the Tools tab ({language}): {tab:?}, {dock:?}");
+            }
+            (first.y0, third.y0)
+        };
+
+        for language in ["en", "pseudo"] {
+            let (first, third) = tool_rows(false, language);
+            assert!(first < third, "the third tool wraps at the minimum width ({language})");
+            let (first, third) = tool_rows(true, language);
+            assert_eq!(first, third, "widening brings the third tool into the first row ({language})");
+        }
+    }
+
     /// Test Movie exposes its text fields (ADR 0066): input fields as text inputs named by their
     /// instance names, with what was typed as their value; dynamic text as a label.
     #[test]
@@ -475,7 +537,7 @@ mod tests {
         for tool in [Tool::Bone, Tool::Bind, Tool::Warp, Tool::Rect, Tool::Star, Tool::Text, Tool::Pencil, Tool::Brush, Tool::PaintBrush, Tool::Eraser, Tool::PaintBucket, Tool::InkBottle, Tool::Eyedropper, Tool::Pen] {
             found.extend(check(&format!("{tool:?} tool"), |a, _| a.tool = tool));
         }
-        for panel in ["select", "motion", "motionspan", "motionpath", "motionpoints", "motionedit", "motionpins", "motionpinsspan", "rawsub", "camera", "cameraview", "bones", "springbones", "shapebones", "shapeweights", "mixedbones", "warp", "sound", "envelope", "soundtrim", "audiokeys", "audiokeysevent", "lipsync", "datachart", "datatable", "prefs", "shortcuts", "palette", "about", "files", "licenses", "confirm", "recovery", "frames", "actions", "script", "scriptproblems", "testscript", "onion", "onionmenu", "editmultiple", "library", "librarymenu", "edittransform", "onionsymbol", "layerprops", "layeropacity", "pivot", "frameview", "layercolour", "timelinepolish", "convert", "mixed", "bitmap", "nineslice", "nineslicedit", "find", "explorer", "publish", "publishreport", "publishanim", "start", "drop", "droplibrary", "testmovie", "testmovieinside", "templates", "savetemplate", "droptimeline", "textfields", "testtext", "richtext", "softmask", "pathtext", "gradient", "gradientbucket", "swatches", "swatchpanel", "brushlibrary", "brushcurve", "paintbrush", "videoimport", "framepicker", "layereffects", "layerpropsmany"] {
+        for panel in ["select", "motion", "motionspan", "motionpath", "motionpoints", "motionedit", "motionpins", "motionpinsspan", "rawsub", "camera", "cameraview", "bones", "springbones", "shapebones", "shapeweights", "mixedbones", "warp", "sound", "envelope", "soundtrim", "audiokeys", "audiokeysevent", "lipsync", "datachart", "datatable", "prefs", "shortcuts", "palette", "about", "files", "licenses", "confirm", "recovery", "frames", "staggerframes", "actions", "script", "scriptproblems", "testscript", "onion", "onionmenu", "editmultiple", "library", "librarymenu", "edittransform", "onionsymbol", "layerprops", "layeropacity", "pivot", "frameview", "layercolour", "timelinepolish", "convert", "mixed", "bitmap", "nineslice", "nineslicedit", "find", "explorer", "publish", "publishreport", "publishanim", "publishvideo", "start", "drop", "droplibrary", "testmovie", "testmovieinside", "templates", "savetemplate", "droptimeline", "textfields", "testtext", "richtext", "softmask", "pathtext", "gradient", "gradientbucket", "swatches", "swatchpanel", "brushlibrary", "brushcurve", "paintbrush", "videoimport", "framepicker", "layereffects", "layerpropsmany"] {
             found.extend(check(panel, |a, _| a.open_panel(Some(panel))));
         }
         // Every panel in front where it docks, and floating (ADR 0075); the other workspaces.
@@ -714,6 +776,39 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_shortcuts_sits_next_to_preferences_in_edit() {
+        let (_, mut app, ctx) = tree(|_, _| {});
+        let cmds = anicraft_engine::commands();
+        // Each named item as (name, top, bottom). A button's name also carries its shortcut
+        // ("Preferences… Ctrl+U"), and the nodes come in no menu order, so items are found by
+        // name prefix and placed by their rectangles.
+        let items = |app: &mut App, top: &str| -> Vec<(String, f64, f64)> {
+            let mut out = None;
+            for _ in 0..2 {
+                let mut r = ctx.run_ui(input(app.prefs.ui_scale), |ui| crate::menus::menu_contents(app, ui, top, &cmds));
+                r.textures_delta.clear();
+                out = r.platform_output.accesskit_update;
+            }
+            out.map(|t| t.nodes.into_iter().filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?.y0, n.bounds()?.y1))).collect())
+                .unwrap_or_default()
+        };
+        let edit = items(&mut app, "Edit");
+        let help = items(&mut app, "Help");
+        let find =
+            |menu: &[(String, f64, f64)], prefix: &str| menu.iter().find(|(l, _, _)| l.starts_with(prefix)).map(|(_, top, bottom)| (*top, *bottom));
+        let (shortcuts_top, _) = find(&edit, "Keyboard Shortcuts").expect("Edit has Keyboard Shortcuts");
+        assert!(find(&help, "Keyboard Shortcuts").is_none(), "Help has no Keyboard Shortcuts: {help:?}");
+        if crate::platform::OS != crate::platform::Os::Mac {
+            let (_, prefs_bottom) = find(&edit, "Preferences").expect("Edit has Preferences…");
+            assert!(shortcuts_top >= prefs_bottom, "Keyboard Shortcuts is below Preferences…: {edit:?}");
+            assert!(
+                !edit.iter().any(|(_, top, bottom)| *top >= prefs_bottom && *bottom <= shortcuts_top),
+                "only a separator sits between them: {edit:?}"
+            );
+        }
+    }
+
+    #[test]
     fn access_keys_take_the_first_free_letter() {
         let keys = crate::menus::access_keys(&["File", "Edit", "View", "Insert", "Modify", "Commands", "Control", "Window", "Help"]);
         let letters: String = keys.iter().map(|k| k.map_or('-', |(_, c)| c)).collect();
@@ -946,7 +1041,8 @@ mod tests {
         choose(&mut app, &ctx, "plum");
         assert!(crate::theme::user_theme_active());
         assert_eq!((T.accent, T.accent_end, T.panel), (role_colour(0x9a, 0x3c, 0xe0, 255), role_colour(0x9a, 0x3c, 0xe0, 255), GRAPHITE.panel));
-        assert_eq!(ctx.global_style().visuals.selection.stroke.color, T.accent);
+        assert_eq!(ctx.global_style().visuals.widgets.active.bg_stroke.color, T.accent);
+        assert_eq!(ctx.global_style().visuals.selection.stroke.color, T.text);
         // The file changes; Reload shows it at once.
         std::fs::write(dir.join("plum.json"), plum("#a13fe0")).expect("written");
         app.reload_themes(&ctx);
