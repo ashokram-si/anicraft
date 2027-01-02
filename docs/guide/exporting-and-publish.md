@@ -295,8 +295,10 @@ first and, if the animation breaks any, says which and writes nothing:
 * it has no stage colour behind it (turn off **Stage colour as background**), and nothing a
   sticker can't hold, such as masks, solid layers, image layers or layer effects.
 
-Bitmaps and bitmap fills aren't written into a Lottie export at all (the export's report names
-them), so a sticker comes out without them rather than being refused: check that it still looks
+A picture that is placed whole, as an import or the Library places it, is written as an image
+layer, so the export is refused: remove it, or redraw it as vector artwork. Other bitmap fills
+(cropped, repeated, warped or with a stroke) aren't written into a Lottie export at all (the
+export's report names them), so the sticker comes out without them: check that it still looks
 right. Text is written as shapes, which a sticker can hold.
 
 Three rules can't be checked, so check them yourself (the status bar and the Publish report
