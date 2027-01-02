@@ -121,7 +121,9 @@ portable copy, `data/themes` beside the app). To check a file without opening An
     trail by a frame.
 * **Renderer**: **Graphics card (GPU)**, the default, or **CPU (reference)**. The picture is the
   same either way. The note below says which graphics card is drawing, or why the CPU took over.
-  Exports always use the CPU renderer.
+  Exports always use the CPU renderer. After a session froze on a Mac with an AMD graphics card,
+  the next few starts draw the stage on the CPU whatever this says, and this choice stays as it
+  is; see [The whole computer froze while AniCraft was open](troubleshooting-and-faq.md#the-whole-computer-froze-while-anicraft-was-open).
 
 Both settings are also in **View › Stage Rendering**, so you can switch without opening
 Preferences.

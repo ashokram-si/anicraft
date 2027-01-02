@@ -151,15 +151,21 @@ impl RegisteredChild {
     /// during the wait, and marks it reaped the moment the wait collects it.
     pub fn wait(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
         loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    *self.reaped.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
-                    return Ok(status);
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Err(e) => return Err(e),
+            match self.poll(child)? {
+                Some(status) => return Ok(status),
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
             }
         }
+    }
+
+    /// One look at the encoder: its status once it has exited (marking it reaped), else `None`.
+    /// For callers that must release whatever lock holds the child between looks.
+    pub fn poll(&self, child: &mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let status = child.try_wait()?;
+        if status.is_some() {
+            *self.reaped.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        }
+        Ok(status)
     }
 }
 

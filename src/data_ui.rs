@@ -10,6 +10,7 @@
 //!
 //! Everything here runs `data.*` commands; the only state is which table the viewer shows.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{self, FORM_LABEL_DOCK, Section, T, Type, color, font, form_row, text, with_type};
@@ -82,15 +83,15 @@ fn key_combo(app: &mut App, ui: &mut egui::Ui, id: DataId, place: &str) {
     let Some((key, names)) = app.s.doc.data_table(id).map(|t| (t.key.clone(), t.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>())) else { return };
     let shown = key.clone().unwrap_or_else(|| tr!("Row number").to_string());
     let mut pick: Option<Option<String>> = None;
-    egui::ComboBox::from_id_salt(egui::Id::unique("data_key").with(place))
+    crate::interface::Picker::new(egui::Id::unique("data_key").with(place))
         .width(theme::fit(ui, 150.0))
         .selected_text(text(Type::Body, shown))
         .show_ui(ui, |ui| {
-            if ui.selectable_label(key.is_none(), tr!("Row number")).clicked() && key.is_some() {
+            if ui.choice(key.is_none(), tr!("Row number")).clicked() && key.is_some() {
                 pick = Some(None);
             }
             for n in &names {
-                if ui.selectable_label(key.as_deref() == Some(n.as_str()), n.as_str()).clicked() && key.as_deref() != Some(n.as_str()) {
+                if ui.choice(key.as_deref() == Some(n.as_str()), n.as_str()).clicked() && key.as_deref() != Some(n.as_str()) {
                     pick = Some(Some(n.clone()));
                 }
             }
@@ -114,19 +115,19 @@ fn import_again(app: &mut App, id: DataId) {
 /// Import Again.
 pub fn library_properties(app: &mut App, ui: &mut egui::Ui, id: DataId) {
     let Some((detail, source, uses)) = app.s.doc.data_table(id).map(|t| (table_detail(t), t.source.clone(), app.s.doc.data.uses(id))) else { return };
-    ui.label(text(Type::Caption, detail));
+    ui.caption(text(Type::Caption, detail));
     if !source.is_empty() {
-        ui.label(text(Type::Caption, tr!("From {file}", file = source)));
+        ui.caption(text(Type::Caption, tr!("From {file}", file = source)));
     }
     if uses > 0 {
-        ui.label(text(Type::Caption, trn!("Drives {n} property", "Drives {n} properties", uses)));
+        ui.caption(text(Type::Caption, trn!("Drives {n} property", "Drives {n} properties", uses)));
     }
     form_row(ui, FORM_LABEL_DOCK, tr!("Key"), |ui| key_combo(app, ui, id, "library"));
     ui.horizontal_wrapped(|ui| {
-        if ui.button(tr!("View Table")).on_hover_text(tr!("Shows every row and column (or double-click the table in the list)")).clicked() {
+        if ui.action(tr!("View Table")).on_hover_text(tr!("Shows every row and column (or double-click the table in the list)")).clicked() {
             app.data_view = Some(id);
         }
-        if ui.button(tr!("Import Again…")).on_hover_text(tr!("Reads the file again, or a revised one: the table's values change and everything bound to it follows")).clicked() {
+        if ui.action(tr!("Import Again…")).on_hover_text(tr!("Reads the file again, or a revised one: the table's values change and everything bound to it follows")).clicked() {
             import_again(app, id);
         }
     });
@@ -190,23 +191,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let at = crate::windows::work_area(ctx).center() - vec2(280.0, 220.0);
     let shown = crate::windows::new(ctx, tr!("Data Table")).id(egui::Id::unique("data_table_view")).open(&mut open).default_pos(at).default_size([560.0, 400.0]).min_width(320.0).resizable(true).collapsible(false).show(ctx, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(text(Type::Heading, t.name.as_str()));
-            ui.label(text(Type::Caption, table_detail(&t)));
+            ui.caption(text(Type::Heading, t.name.as_str()));
+            ui.caption(text(Type::Caption, table_detail(&t)));
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(text(Type::Label, tr!("Key")));
+            ui.caption(text(Type::Label, tr!("Key")));
             key_combo(app, ui, id, "viewer");
-            if ui.button(tr!("Import Again…")).on_hover_text(tr!("Reads the file again, or a revised one: the table's values change and everything bound to it follows")).clicked() {
+            if ui.action(tr!("Import Again…")).on_hover_text(tr!("Reads the file again, or a revised one: the table's values change and everything bound to it follows")).clicked() {
                 import_again(app, id);
             }
             let uses = app.s.doc.data.uses(id);
             if uses > 0 {
-                ui.label(text(Type::Caption, trn!("Drives {n} property", "Drives {n} properties", uses)));
+                ui.caption(text(Type::Caption, trn!("Drives {n} property", "Drives {n} properties", uses)));
             }
         });
         ui.add_space(4.0);
         if t.rows() == 0 {
-            ui.label(text(Type::Caption, tr!("This table has no rows.")));
+            ui.caption(text(Type::Caption, tr!("This table has no rows.")));
         } else {
             grid(ui, &t);
         }
@@ -300,19 +301,28 @@ pub fn instance_section(app: &mut App, ui: &mut egui::Ui, el: ElementId) {
         }
         ui.horizontal_wrapped(|ui| {
             let free: Vec<BoundProperty> = BoundProperty::ALL.into_iter().filter(|p| !bindings.iter().any(|b| b.property == *p) && (graphic || *p != BoundProperty::Frame)).collect();
-            ui.add_enabled_ui(has_tables && !free.is_empty(), |ui| {
-                ui.menu_button(tr!("Bind to Data"), |ui| {
+            use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
+            use craft::ui::menu::{Menu, MenuItem};
+
+            let bind = ui.add_enabled_ui(has_tables && !free.is_empty(), |ui| ui.action(tr!("Bind to Data"))).inner;
+            let bind = bind.on_hover_text(tr!("A column of a data table drives one of this instance's properties, frame by frame"));
+            let menu = Menu::new(tr!("Bind to Data")).id(ui.scope_id().with(("anicraft.data.bind", el.0))).opened_by(&bind, Trigger::Press);
+            let shown = crate::interface::menu_scope(ui, |ui| {
+                crate::interface::hang(menu, ui, &bind).show(ui, |ui, _| {
                     for p in &free {
-                        if ui.button(crate::i18n::t(p.label())).clicked() {
-                            ui.close();
+                        if MenuItem::new(craft::keymap::mnemonic::literal(crate::i18n::t(p.label()))).show(ui).ran {
                             add_binding(app, *p);
                         }
                     }
                 })
-                .response
-                .on_hover_text(tr!("A column of a data table drives one of this instance's properties, frame by frame"));
             });
-            if !bindings.is_empty() && ui.button(tr!("Bake to Keyframes")).on_hover_text(tr!("Writes what the bindings show as plain keyframes and removes the bindings: every frame looks as it did")).clicked() {
+            crate::interface::hung(ui, &bind, &shown.output.response);
+            if !bindings.is_empty()
+                && ui
+                    .action(tr!("Bake to Keyframes"))
+                    .on_hover_text(tr!("Writes what the bindings show as plain keyframes and removes the bindings: every frame looks as it did"))
+                    .clicked()
+            {
                 bake(app, id);
             }
         });
@@ -334,12 +344,12 @@ fn binding_rows(app: &mut App, ui: &mut egui::Ui, b: &Binding) {
     let value = b.value_at(&app.s.doc.data, app.s.frame);
     let mut next = b.clone();
     ui.horizontal(|ui| {
-        ui.label(text(Type::Body, label).strong());
+        ui.caption(text(Type::Body, label).strong());
         let shown = match value {
             Some(v) => format!("{}{}", fmt_num(f64::from(v)), b.property.unit()),
             None => tr!("no value").to_string(),
         };
-        with_type(ui, Type::Data, |ui| ui.label(text(Type::Data, shown)).on_hover_text(tr!("What the binding gives at the playhead (the instance stays as placed when the table or column is missing or has no number)")));
+        with_type(ui, Type::Data, |ui| ui.caption(text(Type::Data, shown)).on_hover_text(tr!("What the binding gives at the playhead (the instance stays as placed when the table or column is missing or has no number)")));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::timeline::icon_button(ui, &tr!("Remove the {property} binding", property = label), None, crate::icons::Icon::Trash).on_hover_text(tr!("Removes this binding: the property is the instance's own again")).clicked() {
                 app.run("data.unbind", json!({"element": b.element.0, "property": b.property.key()}));
@@ -349,12 +359,12 @@ fn binding_rows(app: &mut App, ui: &mut egui::Ui, b: &Binding) {
     let tables: Vec<(DataId, String)> = app.s.doc.data.tables.iter().map(|t| (t.id, t.name.clone())).collect();
     form_row(ui, FORM_LABEL_DOCK, tr!("Table"), |ui| {
         let shown = table.as_ref().map_or_else(|| tr!("(missing)").to_string(), |t| t.name.clone());
-        egui::ComboBox::from_id_salt("data_bind_table")
+        crate::interface::Picker::new("data_bind_table")
             .width(theme::fit(ui, 150.0))
             .selected_text(text(Type::Body, shown))
             .show_ui(ui, |ui| {
                 for (tid, name) in &tables {
-                    if ui.selectable_label(*tid == b.table, name.as_str()).clicked() && *tid != b.table {
+                    if ui.choice(*tid == b.table, name.as_str()).clicked() && *tid != b.table {
                         next.table = *tid;
                         // A column of the same name if the new table has one, else its first.
                         if let Some(t) = app.s.doc.data_table(*tid)
@@ -372,12 +382,12 @@ fn binding_rows(app: &mut App, ui: &mut egui::Ui, b: &Binding) {
     form_row(ui, FORM_LABEL_DOCK, tr!("Column"), |ui| {
         let live = table.as_ref().is_some_and(|t| t.column_index(&b.column).is_some());
         let shown = if live { b.column.clone() } else { tr!("{column} (missing)", column = b.column).to_string() };
-        egui::ComboBox::from_id_salt("data_bind_column")
+        crate::interface::Picker::new("data_bind_column")
             .width(theme::fit(ui, 150.0))
             .selected_text(text(Type::Body, shown))
             .show_ui(ui, |ui| {
                 for c in table.iter().flat_map(|t| &t.columns) {
-                    if ui.selectable_label(c.name == b.column, c.name.as_str()).clicked() {
+                    if ui.choice(c.name == b.column, c.name.as_str()).clicked() {
                         next.column = c.name.clone();
                     }
                 }
@@ -385,14 +395,25 @@ fn binding_rows(app: &mut App, ui: &mut egui::Ui, b: &Binding) {
             .response
             .set_name(tr!("Column"));
     });
+    let mut number_field: Option<egui::Response> = None;
+    let mut track = |resp: egui::Response| -> bool {
+        let escaped = crate::interface::escaped(&resp);
+        let changed = resp.changed();
+        if (escaped || changed) && (escaped || number_field.as_ref().is_none_or(|prev| !crate::interface::escaped(prev))) {
+            number_field = Some(resp);
+        }
+        changed
+    };
     form_row(ui, FORM_LABEL_DOCK, tr!("Frames"), |ui| {
         with_type(ui, Type::Data, |ui| {
             let mut first = next.start + 1;
-            if ui.add(egui::DragValue::new(&mut first).range(1..=MAX_SPAN + 1).speed(0.2)).on_hover_text(tr!("The first frame of the span the table is played over")).named(tr!("First frame of the span")).changed() {
+            let r_first = ui.add(crate::interface::Number::new(&mut first).range(1..=MAX_SPAN + 1).speed(0.2)).on_hover_text(tr!("The first frame of the span the table is played over")).named(tr!("First frame of the span"));
+            if track(r_first) {
                 next.start = first.saturating_sub(1);
             }
-            ui.label(text(Type::Caption, tr!("for")));
-            ui.add(egui::DragValue::new(&mut next.frames).range(1..=MAX_SPAN).speed(0.2).suffix(" f")).on_hover_text(tr!("How many frames the span has. Before it the instance shows the first frame's value, after it the last's")).named(tr!("Frames in the span"));
+            ui.caption(text(Type::Caption, tr!("for")));
+            let r_frames = ui.add(crate::interface::Number::new(&mut next.frames).range(1..=MAX_SPAN).speed(0.2).suffix(" f")).on_hover_text(tr!("How many frames the span has. Before it the instance shows the first frame's value, after it the last's")).named(tr!("Frames in the span"));
+            track(r_frames);
         });
     });
     // The keys the span runs between: the table's first and last unless set.
@@ -405,31 +426,35 @@ fn binding_rows(app: &mut App, ui: &mut egui::Ui, b: &Binding) {
             let shift = if keyed { 0.0 } else { 1.0 };
             let (mut from, mut to) = (next.from.unwrap_or(lo) + shift, next.to.unwrap_or(hi) + shift);
             let speed = if keyed { ((hi - lo).abs() / 200.0).max(0.01) } else { 0.1 };
-            if ui.add(egui::DragValue::new(&mut from).range(-MAX_VALUE..=MAX_VALUE).speed(speed).max_decimals(3)).on_hover_text(tr!("What the span's first frame shows")).named(tr!("First key of the span")).changed() {
+            let r_from = ui.add(crate::interface::Number::new(&mut from).range(-MAX_VALUE..=MAX_VALUE).speed(speed).max_decimals(3)).on_hover_text(tr!("What the span's first frame shows")).named(tr!("First key of the span"));
+            if track(r_from) {
                 next.from = Some(from - shift);
             }
-            ui.label(text(Type::Caption, tr!("to")));
-            if ui.add(egui::DragValue::new(&mut to).range(-MAX_VALUE..=MAX_VALUE).speed(speed).max_decimals(3)).on_hover_text(tr!("What the span's last frame shows. Before the first plays the table backwards")).named(tr!("Last key of the span")).changed() {
+            ui.caption(text(Type::Caption, tr!("to")));
+            let r_to = ui.add(crate::interface::Number::new(&mut to).range(-MAX_VALUE..=MAX_VALUE).speed(speed).max_decimals(3)).on_hover_text(tr!("What the span's last frame shows. Before the first plays the table backwards")).named(tr!("Last key of the span"));
+            if track(r_to) {
                 next.to = Some(to - shift);
             }
-            if (next.from.is_some() || next.to.is_some()) && ui.small_button(tr!("All")).on_hover_text(tr!("The whole table, however long it gets")).clicked() {
+            if (next.from.is_some() || next.to.is_some()) && ui.compact_action(tr!("All")).on_hover_text(tr!("The whole table, however long it gets")).clicked() {
                 (next.from, next.to) = (None, None);
             }
         });
     });
     form_row(ui, FORM_LABEL_DOCK, tr!("Value"), |ui| {
         with_type(ui, Type::Data, |ui| {
-            ui.add(egui::DragValue::new(&mut next.scale).range(-MAX_VALUE..=MAX_VALUE).speed(0.01).max_decimals(4).prefix("× ")).on_hover_text(tr!("The column's number times this")).named(tr!("Scale of the value"));
-            ui.add(egui::DragValue::new(&mut next.offset).range(-MAX_VALUE..=MAX_VALUE).speed(0.5).max_decimals(3).prefix("+ ")).on_hover_text(tr!("Added after scaling. The result is the property: pixels, percent, degrees or a frame counted from 0")).named(tr!("Offset of the value"));
+            let r_scale = ui.add(crate::interface::Number::new(&mut next.scale).range(-MAX_VALUE..=MAX_VALUE).speed(0.01).max_decimals(4).prefix("× ")).on_hover_text(tr!("The column's number times this")).named(tr!("Scale of the value"));
+            track(r_scale);
+            let r_offset = ui.add(crate::interface::Number::new(&mut next.offset).range(-MAX_VALUE..=MAX_VALUE).speed(0.5).max_decimals(3).prefix("+ ")).on_hover_text(tr!("Added after scaling. The result is the property: pixels, percent, degrees or a frame counted from 0")).named(tr!("Offset of the value"));
+            track(r_offset);
         });
     });
     form_row(ui, FORM_LABEL_DOCK, tr!("Between"), |ui| {
-        egui::ComboBox::from_id_salt("data_bind_interp")
+        crate::interface::Picker::new("data_bind_interp")
             .width(theme::fit(ui, 150.0))
             .selected_text(text(Type::Body, crate::i18n::t(b.interp.label())))
             .show_ui(ui, |ui| {
                 for i in Interp::ALL {
-                    if ui.selectable_label(i == b.interp, crate::i18n::t(i.label())).clicked() {
+                    if ui.choice(i == b.interp, crate::i18n::t(i.label())).clicked() {
                         next.interp = i;
                     }
                 }
@@ -438,7 +463,13 @@ fn binding_rows(app: &mut App, ui: &mut egui::Ui, b: &Binding) {
             .on_hover_text(tr!("Between two rows: Linear goes straight from one value to the next; Step holds each row's value until the next row"))
             .set_name(tr!("Between rows"));
     });
-    if next != *b {
+    if let Some(resp) = &number_field {
+        crate::panels::transform_fields(app, &[resp], tr_noop!("Data Binding"), |app| {
+            if next != *b {
+                app.run("data.bind", binding_params(&next));
+            }
+        });
+    } else if next != *b {
         crate::panels::live(app, tr_noop!("Data Binding"), "data.bind", binding_params(&next));
     }
 }

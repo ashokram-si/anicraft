@@ -71,7 +71,7 @@ fn early_pipe_eof_cannot_authorize_discovery_while_the_source_is_locked() {
         let dir = root.join("Recovery");
         let source = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
         let id = source.id().to_owned();
-        source.checkpoint(&Session::default().doc, None).unwrap().flush().unwrap();
+        source.checkpoint(&Session::default().doc, None, None).unwrap().flush().unwrap();
         let mut child = process(root, "locked").env(REOPEN_PIPE, "dx12").env(REOPEN_SESSIONS, &id).stdin(Stdio::piped()).spawn().unwrap();
         // Reproduce the adverse close order explicitly, independent of the OS scheduling it.
         drop(child.stdin.take());
@@ -129,7 +129,7 @@ fn participant() {
             }
         }
         "shot" | "shot-panic" | "shot-stall" | "shot-timeout" | "shot-closed" | "shot-success" | "shot-write-error" => {
-            begin(Some(root.join("logs")));
+            begin(Some(root.join("logs")), false);
             let options = crate::WindowOptions { shot: Some(root.join("library.png")), open: Some("library".into()), ..Default::default() };
             let ctx = egui::Context::default();
             let mut app = App::with_context(&ctx, Session::default(), options.shot.clone());
@@ -215,7 +215,7 @@ fn original(root: &Path, painter: bool) {
     launch(root, craft_nightly::launch_arguments(root, &[]));
     let session = crate::nightly_session::Session::begin(Some(root), "original", None).unwrap().unwrap();
     let health = std::sync::Arc::new(Mutex::new(Some(session)));
-    begin(Some(root.join("Logs")));
+    begin(Some(root.join("Logs")), false);
     trying(&Attempt { backend: WindowBackend::Dx12, low_power: false }, 1, 1);
     for _ in 0..STARTED_AFTER {
         frame();
@@ -285,7 +285,7 @@ fn replacement(root: &Path) {
     assert_eq!(options.files, [root.join("clean.anicraft")]);
     let health = crate::nightly_session::Session::begin(Some(root), "replacement", None).unwrap().unwrap();
     assert!(!health.previous_unclean());
-    let last = begin(Some(root.join("Logs")));
+    let last = begin(Some(root.join("Logs")), false);
     let os = crate::platform::OS;
     let plan = recovery_plan(failed, &crate::platform::window_attempts(os), crate::platform::window_backends(os), &last);
     assert_eq!(plan[0].backend, WindowBackend::OpenGl);
@@ -332,7 +332,7 @@ fn confirmed_loss_uses_the_production_handoff() {
             // A separate owner stays live across both sides of the restart.
             let dir = root.join("Recovery");
             let other = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
-            other.checkpoint(&Session::default().doc, None).unwrap().flush().unwrap();
+            other.checkpoint(&Session::default().doc, None, None).unwrap().flush().unwrap();
             let child = process(root, role).spawn().unwrap();
             let pid = child.id();
             assert_eq!(wait(child), 0);

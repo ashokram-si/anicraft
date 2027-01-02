@@ -301,6 +301,13 @@ pub fn check(path: &Path, access: Access) -> io::Result<()> {
     })
 }
 
+/// Whether `access` to `path` is allowed on this thread, without recording a refusal the way
+/// [`check`] does: for a question about a path the command may never go on to touch.
+pub(crate) fn permitted(path: &Path, access: Access) -> bool {
+    let Some(roots) = ACTIVE.with(|a| a.borrow().as_ref().map(|a| a.roots.clone())) else { return true };
+    crate::vfs::in_memory() || is_own(path) || roots.permit(path, access).is_ok()
+}
+
 /// Whether `path` is a temporary file of AniCraft's own ([`own`]).
 pub fn is_own(path: &Path) -> bool {
     OWN.with(|o| o.borrow().iter().any(|p| p == path))
@@ -337,6 +344,7 @@ pub const PATH_PARAMS: &[(&str, &[(&str, Access)])] = &[
     ("file.import", &[("path", Read)]),
     ("file.import_to_library", &[("path", Read)]),
     ("file.import_video", &[("path", Read), ("ffmpeg", Read)]),
+    ("file.import_image_sequence", &[("path", Read), ("paths", Read)]),
     ("file.video_info", &[("path", Read), ("ffmpeg", Read)]),
     ("layer.set_video", &[("path", Read), ("ffmpeg", Read)]),
     ("file.drop", &[("path", Read), ("paths", Read)]),

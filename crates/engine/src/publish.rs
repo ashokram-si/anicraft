@@ -9,6 +9,7 @@
 //! run between and inside exports and counts frames for the progress view. One [`Report`] says
 //! what each format wrote, skipped or left out.
 
+use crate::cmds_file::sequence_files;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::Document;
@@ -166,8 +167,10 @@ pub struct Step {
     pub format: PublishFormat,
     pub command: &'static str,
     pub params: Value,
-    /// The files (or, for the PNG sequence, the folder) it writes.
+    /// The outputs as the settings name them: the files, or for the PNG sequence its folder.
     pub outputs: Vec<PathBuf>,
+    /// The files it writes, one each: `outputs`, or for the PNG sequence every frame's file.
+    pub files: Vec<PathBuf>,
     /// The scene the export runs in (one-frame formats), and frames it makes (0: not counted).
     pub scene: usize,
     pub frames: u64,
@@ -198,12 +201,20 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
     };
     let last = doc.frame_count().saturating_sub(1);
     let mut steps: Vec<Step> = Vec::new();
+    // The files earlier formats write, by name and by identity, for the clash check below.
+    let mut seen_names: std::collections::HashMap<String, PublishFormat> = std::collections::HashMap::new();
+    let mut seen_files: std::collections::HashMap<crate::vfs::IdentityKey, PublishFormat> = std::collections::HashMap::new();
     for f in formats {
         let rel = resolve(f, prof.target(f).1, &name).map_err(|e| format!("{}: {e}", f.label()))?;
         let out = dir.join(&rel);
         let path_s = out.display().to_string();
         let mut p = Map::new();
         let (mut scene, mut skip) = (0, None);
+        // A PNG sequence's frames, each file named (its output is the folder they go in).
+        let frame_files = match f {
+            PublishFormat::PngSequence => sequence_files(&out, "png", doc.frame_count(), prof.png_sequence.range.from, prof.png_sequence.range.to),
+            _ => Vec::new(),
+        };
         let (command, frames, outputs) = match f {
             PublishFormat::Html => {
                 let h = &prof.html;
@@ -300,40 +311,38 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         p.insert(key.into(), json!(path_s));
         // Publish's own confirmation covers replacing files (`existing`).
         p.insert("confirm".into(), json!(true));
-        // Two formats writing one file would leave only the second (names compared as the
-        // case-insensitive file systems of Windows and macOS see them).
-        let same = |a: &Path, b: &Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
-        if let Some(other) = steps.iter().find(|s| s.outputs.iter().any(|o| outputs.iter().any(|n| same(o, n)))) {
-            return Err(format!("{} and {} would both write {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
+        let files = if f == PublishFormat::PngSequence { frame_files } else { outputs.clone() };
+        // Two formats writing one file would leave only the second: a PNG sequence's frames are
+        // compared one by one, and its folder is claimed too (another format's file can't be
+        // the folder). Names compare as the case-insensitive file systems of Windows and macOS
+        // see them; the same file under two names (a hard link, a linked folder) counts too.
+        // A format that won't run here writes nothing, so it neither clashes nor claims.
+        if skip.is_none() {
+            let claimed: Vec<&PathBuf> = outputs.iter().chain(&files).collect();
+            let identities: Vec<Vec<crate::vfs::IdentityKey>> = claimed.iter().map(|file| crate::vfs::identity_keys(file)).collect();
+            for (file, keys) in claimed.iter().zip(&identities) {
+                let other = seen_names.get(&file.to_string_lossy().to_lowercase()).or_else(|| keys.iter().find_map(|k| seen_files.get(k)));
+                if let Some(other) = other {
+                    let clash = file.strip_prefix(&dir).unwrap_or(file);
+                    return Err(format!("{} and {} would both write {}: give one of them another output name", other.label(), f.label(), clash.display()));
+                }
+            }
+            for (file, keys) in claimed.iter().zip(identities) {
+                seen_names.insert(file.to_string_lossy().to_lowercase(), f);
+                for k in keys {
+                    seen_files.insert(k, f);
+                }
+            }
         }
-        steps.push(Step { format: f, command, params: Value::Object(p), outputs, scene, frames, skip });
+        steps.push(Step { format: f, command, params: Value::Object(p), outputs, files, scene, frames, skip });
     }
     Ok(steps)
 }
 
-/// Files already there that publishing `steps` would replace (a PNG sequence's folder when it
-/// holds exported frames), leaving out those this session published itself.
+/// Files already there that publishing `steps` would replace, leaving out those this session
+/// published itself. Each file the steps write is asked about by name: a folder is never listed.
 pub fn existing(s: &Session, steps: &[Step]) -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    for st in steps.iter().filter(|st| st.skip.is_none()) {
-        for o in &st.outputs {
-            if s.published.contains(o) {
-                continue;
-            }
-            let there = if st.format == PublishFormat::PngSequence {
-                crate::vfs::list(o, 10_000).iter().any(|e| {
-                    let n = e.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-                    n.starts_with("frame_") && n.ends_with(".png")
-                })
-            } else {
-                crate::vfs::exists(o)
-            };
-            if there {
-                v.push(o.clone());
-            }
-        }
-    }
-    v
+    steps.iter().filter(|st| st.skip.is_none()).flat_map(|st| st.files.iter()).filter(|f| !s.published.contains(*f) && crate::vfs::probe_exists(f) != Some(false)).cloned().collect()
 }
 
 /// The formats `file.publish` params name, if they name any.
@@ -386,17 +395,29 @@ pub struct Outcome {
     /// The exporter's report of what it approximated or left out (HTML, Lottie), or why the
     /// format was skipped, failed or stopped.
     pub message: String,
+    /// Whether the exporter left artwork out of a frame (`left_out` in its result): the picture
+    /// is partial.
+    pub left_out: bool,
+    /// The exporter's `warning`, when it gave one (artwork left out, see [`crate::left_out`]).
+    pub warning: String,
 }
 
 impl Outcome {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "format": self.format.key(),
             "label": self.format.label(),
             "status": self.status.key(),
             "files": self.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
             "message": self.message,
-        })
+        });
+        if self.left_out {
+            v["left_out"] = json!(true);
+        }
+        if !self.warning.is_empty() {
+            v["warning"] = json!(self.warning);
+        }
+        v
     }
 }
 
@@ -413,19 +434,31 @@ impl Report {
     pub fn files(&self) -> Vec<PathBuf> {
         self.outcomes.iter().flat_map(|o| o.files.iter().cloned()).collect()
     }
+    /// Whether a format failed or the run was cancelled: the publish did not finish what it was
+    /// asked. Skipped formats don't count (they were off, or can't be made here).
+    pub fn failed(&self) -> bool {
+        self.count(Status::Failed) > 0 || self.count(Status::Cancelled) > 0
+    }
     /// One sentence per format with something to say (left out, skipped, failed), in order.
     pub fn summary(&self) -> String {
         self.outcomes
             .iter()
-            .filter(|o| !o.message.is_empty())
-            .map(|o| {
-                let m = o.message.trim_end_matches('.');
-                match o.status {
-                    Status::Published => format!("{}: {m}.", o.format.label()),
-                    Status::Skipped => format!("{} skipped: {m}.", o.format.label()),
-                    Status::Failed => format!("{} failed: {m}.", o.format.label()),
-                    Status::Cancelled => format!("{}: {m}.", o.format.label()),
+            .flat_map(|o| {
+                let label = o.format.label();
+                let mut sentences = Vec::new();
+                if !o.message.is_empty() {
+                    let m = o.message.trim_end_matches('.');
+                    sentences.push(match o.status {
+                        Status::Published => format!("{label}: {m}."),
+                        Status::Skipped => format!("{label} skipped: {m}."),
+                        Status::Failed => format!("{label} failed: {m}."),
+                        Status::Cancelled => format!("{label}: {m}."),
+                    });
                 }
+                if !o.warning.is_empty() && o.warning != o.message {
+                    sentences.push(format!("{label}: {}.", o.warning.trim_end_matches('.')));
+                }
+                sentences
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -481,7 +514,7 @@ impl Publisher {
     }
 
     fn run(&mut self, st: &Step) -> Outcome {
-        let mut out = Outcome { format: st.format, status: Status::Published, files: Vec::new(), message: String::new() };
+        let mut out = Outcome { format: st.format, status: Status::Published, files: Vec::new(), message: String::new(), left_out: false, warning: String::new() };
         if self.control.cancelled() {
             out.status = Status::Cancelled;
             out.message = "not published (cancelled)".into();
@@ -490,6 +523,13 @@ impl Publisher {
         if let Some(why) = &st.skip {
             out.status = Status::Skipped;
             out.message.clone_from(why);
+            return out;
+        }
+        // The format's export is run here, not through `execute`, so the document guard runs
+        // for it too: a format that would write the document fails, the others still run.
+        if let Err(e) = crate::confirm::document_guard(&self.s, st.command, &st.params) {
+            out.status = Status::Failed;
+            out.message = e.to_string();
             return out;
         }
         self.control.begin(st.frames);
@@ -510,8 +550,10 @@ impl Publisher {
         let result = crate::find_command(st.command).ok_or_else(|| EngineError::UnknownCommand(st.command.into())).and_then(|spec| (spec.run)(&mut self.s, &st.params));
         match result {
             Ok(v) => {
-                out.files.clone_from(&st.outputs);
+                out.files.clone_from(&st.files);
                 out.message = v.get("report").and_then(Value::as_str).unwrap_or("").to_string();
+                out.left_out = v.get("left_out").and_then(Value::as_bool).unwrap_or(false);
+                out.warning = v.get("warning").and_then(Value::as_str).unwrap_or("").to_string();
             }
             Err(EngineError::Cancelled) => {
                 out.status = Status::Cancelled;
@@ -545,7 +587,16 @@ fn publish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     job.run_all();
     let report = job.report();
     s.published.extend(report.files());
-    Ok(report.to_json())
+    let v = report.to_json();
+    if report.failed() {
+        // The caller gets the whole report with the error, so it can show each format's files
+        // and messages, and a script or agent sees the failure.
+        let what = if report.count(Status::Failed) > 0 { "publish failed" } else { "publish was cancelled" };
+        let summary = report.summary();
+        let message = if summary.is_empty() { what.to_string() } else { format!("{what}: {summary}") };
+        return Err(EngineError::PublishFailed { message, report: Box::new(v) });
+    }
+    Ok(v)
 }
 
 // ----- the settings commands -------------------------------------------------------------------

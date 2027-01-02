@@ -7,6 +7,7 @@
 //! (drag one panel out, or another panel in), Dock and the shown panel's menu. Inside the
 //! editor, dragging the window's title bar shows the drop targets too.
 
+use crate::interface::EditorUi as _;
 use crate::a11y;
 use crate::app::App;
 use crate::dock::{Float, Layout, MIN_FLOAT, Panel};
@@ -17,6 +18,8 @@ use egui::{Id, Rect, Sense, Role, pos2, vec2};
 /// Draws every floating window.
 pub fn floating(app: &mut App, ctx: &egui::Context) {
     app.dock_view.drawn.retain(|d| !matches!(d.over, Over::Window(_)));
+    app.floating_gesture_active.clear();
+    let pending = std::mem::take(&mut app.dock_view.pending_acts);
     if app.start.is_some() {
         return;
     }
@@ -32,7 +35,11 @@ pub fn floating(app: &mut App, ctx: &egui::Context) {
             inside(app, ctx, f, &layout, &mut acts);
         }
     }
-    apply(app, acts);
+    acts.extend(pending);
+    if apply(app, acts) {
+        ctx.request_repaint();
+    }
+    crate::dock_ui::set_a11y_order(app, ctx);
 }
 
 /// The window's strip: the grip, the tabs, Dock, the menu. Returns its rect.
@@ -60,7 +67,7 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
         }
         let resp = resp.on_hover_text(tr!("Drag to dock the whole window; drag a tab to move one panel"));
         if let Some(p) = shown {
-            egui::Popup::menu(&resp).show(|ui| crate::dock_ui::panel_menu(ui, at, p, layout, acts));
+            crate::dock_ui::panel_context(ui, &resp, at, p, layout, acts, resp.clicked());
         }
         let r = tab_row(app, ui, at, &f.tabs, f.active, layout, acts);
         if anchor
@@ -77,10 +84,10 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
             let width = ui.available_size_before_wrap().x - MENU_W - ui.spacing().item_spacing.x;
             ui.scope(|ui| {
                 ui.set_max_width(width);
-                ui.button(tr!("Dock"))
+                ui.action(tr!("Dock"))
             }).inner
         } else {
-            ui.button(tr!("Dock"))
+            ui.action(tr!("Dock"))
         };
         if dock.on_hover_text(tip).clicked() {
             acts.push(match (f.tabs.len(), shown) {
@@ -158,7 +165,7 @@ fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: 
 }
 
 pub(crate) fn tools_shortcut(app: &mut App, ui: &egui::Ui, shortcuts: &[(egui::Modifiers, egui::Key, &'static str)]) {
-    if app.s.array_preview_active() || !ui.input(|i| i.focused) || ui.ctx().text_edit_focused() {
+    if app.s.array_preview_active() || !ui.input(|i| i.focused) || crate::interface::editing_text(ui.ctx()) {
         return;
     }
     let reserved = app.tool_flyout.reserved_shortcuts(ui.ctx());
@@ -232,6 +239,7 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
             }
             crate::array_panel::history_shortcut(app, ui.ctx());
         }
+        let prev_viewport = std::mem::replace(&mut app.drawing_viewport, ui.ctx().viewport_id());
         if class == egui::ViewportClass::EmbeddedWindow {
             // egui's own stand-in, with no window system under it (tests): already in a window.
             a11y::name_own_title_bar(ui, &title);
@@ -240,16 +248,32 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
             let frame = egui::Frame::NONE.fill(T.panel).inner_margin(egui::Margin::same(6));
             egui::CentralPanel::default().frame(frame).show(ui, |ui| float_body(app, ui, f, layout, false, acts));
         }
+        app.drawing_viewport = prev_viewport;
         if class != egui::ViewportClass::EmbeddedWindow {
             app.array_panel.finish_edit(ui.ctx());
             crate::array_panel::remember_text_focus(ui.ctx());
         }
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            app.floating_gesture_active.push((ui.ctx().viewport_id(), App::gesture_active_in(ui.ctx())));
+        }
         // The app's shortcuts with Ctrl (⌘) or Alt still work over it (Undo, Save, Test Movie),
         // unless a text field has the keyboard.
-        let commands: Vec<&'static str> = if app.stagger.is_some() || ui.ctx().text_edit_focused() {
+        let read_only_text = crate::interface::read_only_text_focused(ui.ctx());
+        let commands: Vec<&'static str> = if app.stagger.is_some() || crate::interface::editing_text(ui.ctx()) {
             Vec::new()
         } else {
-            ui.input_mut(|i| shortcuts.iter().filter(|(m, _, id)| (m.command || m.ctrl || m.alt) && !id.starts_with("view.") && !id.starts_with("tool.")).filter_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id)).collect())
+            ui.input_mut(|i| {
+                shortcuts
+                    .iter()
+                    .filter(|(m, k, id)| {
+                        (m.command || m.ctrl || m.alt)
+                            && !id.starts_with("view.")
+                            && !id.starts_with("tool.")
+                            && !(read_only_text && crate::interface::is_read_only_text_key(*m, *k))
+                    })
+                    .filter_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id))
+                    .collect()
+            })
         };
         (close, commands)
     });

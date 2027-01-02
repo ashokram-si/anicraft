@@ -1049,8 +1049,8 @@ mod tests {
         };
         let original = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
         let latest = sample::demo();
-        let broken = original.checkpoint(&latest, Some(&recovery::document_path(&dir, original.id()))).unwrap();
-        let good = original.checkpoint(&latest, None).unwrap();
+        let broken = original.checkpoint(&latest, Some(&recovery::document_path(&dir, original.id())), None).unwrap();
+        let good = original.checkpoint(&latest, None, None).unwrap();
 
         let (spawned, failures) = save_and_replace(
             Snapshot {
@@ -1076,7 +1076,7 @@ mod tests {
         let successor = Session::begin(Some(&root), "after", None).unwrap().unwrap();
         assert!(!successor.previous_unclean());
         successor.finish(false).unwrap();
-        original.finish(Some((latest, None)));
+        original.finish(Some((latest, None, None)));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

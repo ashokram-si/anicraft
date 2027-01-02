@@ -59,6 +59,9 @@ pub struct RecoveryMeta {
     /// Movie frames and scenes, for the restore list.
     pub frames: u32,
     pub scenes: usize,
+    /// The original file's fingerprint when this copy was written. `None` when there is no
+    /// original or no file there, and in descriptions written before fingerprints existed.
+    pub original_fingerprint: Option<format::Fingerprint>,
 }
 
 impl RecoveryMeta {
@@ -73,14 +76,22 @@ impl RecoveryMeta {
             app: env!("CARGO_PKG_VERSION").to_string(),
             frames: doc.frame_count(),
             scenes: doc.scenes.len(),
+            original_fingerprint: None,
         }
     }
 
-    /// Whether the original was saved after this copy was written.
+    /// Whether the original changed after this copy was written, so restoring must not point
+    /// Save at it. The test is the file's content, not its timestamp: a change in the same
+    /// second is still a change. A missing original has nothing to replace, and a copy with no
+    /// fingerprint (written by an older version) counts as changed while a file is there.
     pub fn original_is_newer(&self) -> bool {
-        let Some(o) = &self.original else { return false };
-        let modified = std::fs::metadata(o).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        modified.is_some_and(|m| m.as_secs() > self.saved_at)
+        let Some(original) = &self.original else { return false };
+        match format::fingerprint_at(original) {
+            Ok(None) => false,
+            Ok(Some(now)) => self.original_fingerprint.as_ref() != Some(&now),
+            // Can't read it, so can't tell that it matches: conservative.
+            Err(_) => true,
+        }
     }
 }
 
@@ -101,13 +112,21 @@ pub struct Entry {
     pub document: PathBuf,
     pub meta: RecoveryMeta,
     pub bytes: u64,
+    /// [`RecoveryMeta::original_is_newer`] as of when the entry was listed, so a list reads each
+    /// original once instead of on every repaint. Restoring checks again.
+    pub original_newer: bool,
 }
 
 impl Entry {
+    fn new(session: String, document: PathBuf, meta: RecoveryMeta, bytes: u64) -> Entry {
+        let original_newer = meta.original_is_newer();
+        Entry { session, document, meta, bytes, original_newer }
+    }
+
     /// The original file changed after this copy was written (saved later, e.g. just before
     /// the crash): restoring must not put the older copy back over it.
     pub fn original_is_newer(&self) -> bool {
-        self.meta.original_is_newer()
+        self.original_newer
     }
 
     pub fn to_json(&self) -> Value {
@@ -230,6 +249,9 @@ fn description_matches(document: &str, description: &str) -> bool {
 }
 
 /// Writes the recovery copy of session `id`: the document, then its description, each atomic.
+/// The description records `meta.original_fingerprint` as given: the caller passes the baseline
+/// its session holds, and it is never read from the disk here, where another writer may have
+/// replaced the original since the session read it.
 pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Result<WriteStats> {
     check_id(id)?;
     let target = document_path(dir, id);
@@ -250,6 +272,9 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
         let digest = description_digest(body, description);
         json.replace_range(..1, &format!("{DESCRIPTION_DIGEST_PREFIX}{digest}\","));
     }
+    // Checked before any write, so an oversized autosave leaves the previous copy intact. The
+    // load side refuses such a file, so the copy it would replace is the one still recoverable.
+    format::check_serialized_len(json.len() as u64, format::MAX_FILE_BYTES)?;
     let serialize_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     std::fs::create_dir_all(dir)?;
@@ -376,7 +401,7 @@ pub fn scan(dir: &Path, own: Option<&str>) -> Vec<Entry> {
             }
             let bytes = e.metadata().ok().filter(|m| m.is_file())?.len();
             let meta = read_meta(dir, &id);
-            Some(Entry { document: e.path(), session: id, meta, bytes })
+            Some(Entry::new(id, e.path(), meta, bytes))
         })
         .collect();
     out.sort_by(|a, b| b.meta.saved_at.cmp(&a.meta.saved_at).then_with(|| a.session.cmp(&b.session)));
@@ -386,7 +411,7 @@ pub fn scan(dir: &Path, own: Option<&str>) -> Vec<Entry> {
 /// The entry for session `id`, if it was left behind.
 pub fn find(dir: &Path, id: &str) -> Result<Entry> {
     let (document, bytes) = find_document(dir, id)?;
-    Ok(Entry { session: id.to_string(), document, meta: read_meta(dir, id), bytes })
+    Ok(Entry::new(id.to_string(), document, read_meta(dir, id), bytes))
 }
 
 fn find_document(dir: &Path, id: &str) -> Result<(PathBuf, u64)> {
@@ -491,7 +516,7 @@ impl SessionLock {
 enum Job {
     Write { doc: Box<Document>, meta: Box<RecoveryMeta>, tag: u64 },
     Clear { tag: u64 },
-    Checkpoint { doc: Box<Document>, original: Option<PathBuf>, done: Sender<Result<WriteStats>> },
+    Checkpoint { doc: Box<Document>, original: Option<PathBuf>, baseline: Option<format::Fingerprint>, done: Sender<Result<WriteStats>> },
 }
 
 /// An owned recovery copy the window can flush even if its painter fails outside the app.
@@ -500,6 +525,8 @@ pub struct Checkpoint {
     tx: Weak<Sender<Job>>,
     doc: Box<Document>,
     original: Option<PathBuf>,
+    /// The original's fingerprint as the session holds it (see [`RecoveryMeta::original_fingerprint`]).
+    baseline: Option<format::Fingerprint>,
     dir: PathBuf,
     id: String,
 }
@@ -519,7 +546,7 @@ impl Checkpoint {
     pub fn flush(self) -> Result<WriteStats> {
         let (done, result) = std::sync::mpsc::channel();
         self.tx.upgrade().ok_or_else(|| EngineError::State("the recovery writer stopped".into()))?
-            .send(Job::Checkpoint { doc: self.doc, original: self.original, done })
+            .send(Job::Checkpoint { doc: self.doc, original: self.original, baseline: self.baseline, done })
             .map_err(|_| EngineError::State("the recovery writer stopped".into()))?;
         result.recv().map_err(|_| EngineError::State("the recovery write did not finish".into()))?
     }
@@ -588,9 +615,11 @@ impl Autosaver {
         tag
     }
 
-    /// Queues a write of `doc` (a cheap snapshot). Returns its tag.
-    pub fn write(&mut self, doc: Document, original: Option<&Path>) -> u64 {
-        let meta = RecoveryMeta::describe(self.id(), &doc, original);
+    /// Queues a write of `doc` (a cheap snapshot), with `baseline`, the original's fingerprint as
+    /// the session holds it (`None` when unknown or the file was absent). Returns its tag.
+    pub fn write(&mut self, doc: Document, original: Option<&Path>, baseline: Option<format::Fingerprint>) -> u64 {
+        let mut meta = RecoveryMeta::describe(self.id(), &doc, original);
+        meta.original_fingerprint = baseline;
         self.send(|tag| Job::Write { doc: Box::new(doc), meta: Box::new(meta), tag })
     }
 
@@ -601,12 +630,13 @@ impl Autosaver {
             && self.lock.as_ref().is_some_and(|lock| lock.id == checkpoint.id && lock.dir == checkpoint.dir)
     }
 
-    pub fn checkpoint(&self, doc: &Document, original: Option<&Path>) -> Option<Checkpoint> {
+    pub fn checkpoint(&self, doc: &Document, original: Option<&Path>, baseline: Option<format::Fingerprint>) -> Option<Checkpoint> {
         let lock = self.lock.as_ref()?;
         Some(Checkpoint {
             tx: Arc::downgrade(self.tx.as_ref()?),
             doc: Box::new(doc.clone()),
             original: original.map(Path::to_path_buf),
+            baseline,
             dir: lock.dir.clone(),
             id: lock.id.clone(),
         })
@@ -631,10 +661,10 @@ impl Autosaver {
     /// Ends the session. `Some(doc)`: the work isn't safe yet, so write it one last time and
     /// keep it for the next start. `None`: a clean exit, so the recovery copy and the lock go.
     /// Waits for the writer (at most one write).
-    pub fn finish(mut self, last: Option<(Document, Option<PathBuf>)>) -> Vec<Outcome> {
+    pub fn finish(mut self, last: Option<(Document, Option<PathBuf>, Option<format::Fingerprint>)>) -> Vec<Outcome> {
         match last {
-            Some((doc, original)) => {
-                self.write(doc, original.as_deref());
+            Some((doc, original, baseline)) => {
+                self.write(doc, original.as_deref(), baseline);
             }
             None => {
                 self.clear();
@@ -678,8 +708,9 @@ fn worker(dir: &Path, id: &str, rx: &Receiver<Job>, done: &Sender<Outcome>) {
                 Ok(_) => Outcome::Cleared { tag },
                 Err(e) => Outcome::Failed { tag, error: e.to_string() },
             },
-            Job::Checkpoint { doc, original, done } => {
-                let meta = RecoveryMeta::describe(id, &doc, original.as_deref());
+            Job::Checkpoint { doc, original, baseline, done } => {
+                let mut meta = RecoveryMeta::describe(id, &doc, original.as_deref());
+                meta.original_fingerprint = baseline;
                 let _ = done.send(write(dir, id, &doc, &meta));
                 continue;
             }
@@ -709,16 +740,16 @@ mod tests {
         let id = saver.id().to_owned();
         let before = Document::default();
         let latest = sample::demo();
-        saver.write(before, None);
-        saver.checkpoint(&latest, None).unwrap().flush().unwrap();
+        saver.write(before, None, None);
+        saver.checkpoint(&latest, None, None).unwrap().flush().unwrap();
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), latest);
         // The checkpoint uses the writer's ordinary safeguards and reports a refusal without
         // replacing the good copy.
-        let (refused, available) = saver.checkpoint(&sample::demo(), Some(&document_path(&dir, &id))).unwrap().flush_for_restart();
+        let (refused, available) = saver.checkpoint(&sample::demo(), Some(&document_path(&dir, &id)), None).unwrap().flush_for_restart();
         assert!(refused.is_err() && !available, "never offer the user's original as a recovery copy");
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), latest);
-        let abandoned = saver.checkpoint(&latest, None).unwrap();
-        saver.finish(Some((latest.clone(), None)));
+        let abandoned = saver.checkpoint(&latest, None, None).unwrap();
+        saver.finish(Some((latest.clone(), None, None)));
         let (stopped, available) = abandoned.flush_for_restart();
         assert!(stopped.is_err() && available, "keep the earlier copy even if the writer stopped");
         assert_eq!(load(&dir, &id).unwrap().0, latest);
@@ -767,7 +798,7 @@ mod tests {
         // Model a busy writer: the real worker sees both jobs queued before reading either.
         let (checkpoint_tx, checkpoint_rx) = std::sync::mpsc::channel();
         let checkpoint_tx = Arc::new(checkpoint_tx);
-        let mut checkpoint = saver.checkpoint(&session.doc, session.path.as_deref()).unwrap();
+        let mut checkpoint = saver.checkpoint(&session.doc, session.path.as_deref(), session.original_fingerprint()).unwrap();
         checkpoint.tx = Arc::downgrade(&checkpoint_tx);
         let (worker_dir, worker_id) = (dir.clone(), id.clone());
         saver.thread = Some(std::thread::spawn(move || {
@@ -1039,25 +1070,87 @@ mod tests {
         let earlier = sample::demo();
         let mut latest = earlier.clone();
         latest.stage.width += 1;
-        let (first, available) = saver.checkpoint(&earlier, None).unwrap().flush_for_restart();
+        let (first, available) = saver.checkpoint(&earlier, None, None).unwrap().flush_for_restart();
         assert!(first.is_ok() && available);
 
         // The document write fails after its temp file is written, before the rename.
         *FAIL_NEXT_WRITE_TO.lock().unwrap() = Some(document_path(&dir, &id));
-        let (update, available) = saver.checkpoint(&latest, None).unwrap().flush_for_restart();
+        let (update, available) = saver.checkpoint(&latest, None, None).unwrap().flush_for_restart();
         assert!(update.is_err() && available);
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), earlier);
         assert!(file(&dir, &id, "json").is_file());
 
         let original = dir.join("saved.anicraft");
         format::save(&earlier, &original).unwrap();
-        let outcomes = saver.finish(Some((latest.clone(), Some(original.clone()))));
+        let outcomes = saver.finish(Some((latest.clone(), Some(original.clone()), None)));
         assert!(outcomes.iter().any(|outcome| matches!(outcome, Outcome::Written { .. })));
         assert!(!is_live(&dir, &id));
         let (copy, meta) = load(&dir, &id).unwrap();
         assert_eq!(copy, latest);
         assert_eq!(meta.original.as_deref(), Some(original.as_path()));
         assert_eq!(format::load(&original).unwrap(), earlier);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_keeps_its_original_path_only_while_the_original_matches_it() {
+        let dir = tmp("original-fingerprint");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("walk.anicraft");
+        let saved = sample::demo();
+        let fingerprint = format::save(&saved, &original).unwrap();
+        let mut meta = RecoveryMeta::describe("same", &saved, Some(&original));
+        meta.original_fingerprint = Some(fingerprint);
+        write(&dir, "same", &saved, &meta).unwrap();
+        assert!(!load(&dir, "same").unwrap().1.original_is_newer(), "an unchanged original keeps its path");
+
+        // Same length, different bytes: only the content tells the two apart, whatever the clock says.
+        let len = usize::try_from(std::fs::metadata(&original).unwrap().len()).unwrap();
+        std::fs::write(&original, vec![b' '; len]).unwrap();
+        assert!(load(&dir, "same").unwrap().1.original_is_newer(), "a change in the same second is still a change");
+
+        // A copy from before fingerprints existed has nothing to compare, so it does not keep the path.
+        let legacy = RecoveryMeta {
+            original: Some(original.clone()),
+            original_fingerprint: None,
+            ..RecoveryMeta::describe("legacy", &saved, Some(&original))
+        };
+        assert!(legacy.original_is_newer());
+        let old: RecoveryMeta = serde_json::from_str(
+            r#"{"version":1,"session":"old","original":"/work/walk.anicraft","name":"walk.anicraft","saved_at":5,"app":"0.1","frames":1,"scenes":1}"#,
+        )
+        .unwrap();
+        assert!(old.original_fingerprint.is_none() && old.original.is_some(), "older descriptions still read");
+
+        // A deleted original has nothing to replace, so the path is kept (Save recreates it).
+        std::fs::remove_file(&original).unwrap();
+        assert!(!load(&dir, "same").unwrap().1.original_is_newer());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session read version A; another process then wrote B before the next autosave. The copy
+    /// must record A, the session's baseline, so restoring does not keep the path for B.
+    #[test]
+    fn a_copy_records_the_baseline_the_session_holds_not_the_disk() {
+        let dir = tmp("baseline");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("walk.anicraft");
+        let saved = sample::demo();
+        let read = format::save(&saved, &original).unwrap();
+        std::fs::write(&original, "version B from elsewhere").unwrap();
+
+        let mut meta = RecoveryMeta::describe("ab", &saved, Some(&original));
+        meta.original_fingerprint = Some(read.clone());
+        write(&dir, "ab", &saved, &meta).unwrap();
+        assert!(load(&dir, "ab").unwrap().1.original_is_newer(), "the copy holds A, so B is newer and the path is not kept");
+
+        let saver = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
+        let id = saver.id().to_owned();
+        saver.checkpoint(&saved, Some(&original), Some(read)).unwrap().flush().unwrap();
+        // Dropping the writer stops it and closes its lock, keeping the copy. The loader refuses a
+        // live session, so the copy is only read once the session has ended.
+        drop(saver);
+        assert!(load(&dir, &id).unwrap().1.original_is_newer(), "a checkpoint records the session's baseline too");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1100,7 +1193,7 @@ mod tests {
         let id = a.id().to_string();
         let doc = sample::demo();
         for _ in 0..5 {
-            a.write(doc.clone(), None);
+            a.write(doc.clone(), None, None);
         }
         let mut written = false;
         for _ in 0..500 {
@@ -1123,7 +1216,7 @@ mod tests {
         let a = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
         let mut doc = sample::demo();
         doc.stage.width = 640;
-        let out = a.finish(Some((doc.clone(), Some(PathBuf::from("/w/a.anicraft")))));
+        let out = a.finish(Some((doc.clone(), Some(PathBuf::from("/w/a.anicraft")), None)));
         assert!(out.iter().any(|o| matches!(o, Outcome::Written { .. })), "{out:?}");
         // A child forked while the lock file was open keeps the flock until it execs, so in a
         // full parallel run this session can still look alive right after finish and scan
@@ -1147,7 +1240,7 @@ mod tests {
         let dir = tmp("clear");
         let mut a = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
         let id = a.id().to_string();
-        a.write(sample::demo(), None);
+        a.write(sample::demo(), None, None);
         a.clear();
         // In order: the clear never races ahead of the write. Under a full parallel run the
         // worker can need much longer than 5 s, so wait until it reports Cleared and say so if

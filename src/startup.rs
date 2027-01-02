@@ -14,12 +14,20 @@
 //! on every second start). The log (the previous run's is kept beside it) records each attempt,
 //! the graphics adapter and driver, panics, and a note when the window is still not up after a
 //! while.
+//!
+//! A freeze can also come after the window is up, with nothing for the marker above to see: the
+//! whole system stopped on a Metal window with the GPU stage on an AMD card (#1166). Such a
+//! session keeps a session marker ([`track_session`]) locked for as long as it runs and removes
+//! it at its exit hook (`App::on_exit`), which only a window that ends in order reaches. A later
+//! start that finds a marker it can lock knows that session ended without a clean exit: for
+//! [`LOST_STARTS`] starts it opens OpenGL first, with the CPU stage, unless the command line or
+//! `ANICRAFT_STAGE_RENDERER=gpu` asks otherwise.
 
 use crate::prefs::WindowBackend;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// One way to open the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +107,22 @@ pub fn plan(forced: Option<WindowBackend>, chosen: WindowBackend, platform: &[(W
         }
     }
     out
+}
+
+/// On a safety start (#1166) OpenGL goes first: the way that froze the system is not tried
+/// before it. The command line is not reordered (`main` only calls this without `--renderer`).
+/// When OpenGL is in `last` it killed a start, so it stays where [`plan`] put it: moving it to the
+/// front would repeat the fatal attempt on every safety start.
+pub fn gl_first(mut attempts: Vec<Attempt>, last: &[String]) -> Vec<Attempt> {
+    let opengl = Attempt { backend: WindowBackend::OpenGl, low_power: false }.label();
+    if last.contains(&opengl) {
+        return attempts;
+    }
+    if let Some(i) = attempts.iter().position(|a| a.backend == WindowBackend::OpenGl) {
+        let gl = attempts.remove(i);
+        attempts.insert(0, gl);
+    }
+    attempts
 }
 
 /// After device loss, try explicit alternatives before automatic selection can pick the
@@ -243,6 +267,17 @@ const PREVIOUS_LOG_NAME: &str = "anicraft.previous.log";
 const MARKER_NAME: &str = "starting";
 const LOST_NAME: &str = "graphics-lost";
 const DIED_NAME: &str = "start-died";
+/// The record a session that froze with the GPU stage leaves (#1166): the window way it ran on
+/// and the starts it counts for, as [`LOST_NAME`] keeps them.
+const FROZEN_NAME: &str = "graphics-frozen";
+/// The lock file that orders the stale-session scan across starts that overlap (see [`begin`]).
+const RECOVERY_LOCK_NAME: &str = "recovery.lock";
+/// The start of a session marker's file name (see [`track_session`]).
+const SESSION_PREFIX: &str = "graphics-session-";
+/// Markers of earlier sessions looked at in the log folder, and the largest marker read (a marker
+/// holds one window way's name).
+const MAX_SCAN: usize = 64;
+const MAX_MARKER_BYTES: u64 = 512;
 
 struct Log {
     dir: PathBuf,
@@ -257,13 +292,21 @@ static FRAMES: AtomicU32 = AtomicU32::new(0);
 static CURRENT: Mutex<Option<(Attempt, WindowBackend)>> = Mutex::new(None);
 /// The window closed to open again another way (ADR 0092), with the document to open then.
 static REOPEN: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
+/// Set on a safety start (#1166): see [`safe_start`].
+static SAFE_START: AtomicBool = AtomicBool::new(false);
+/// This session's marker while it is armed, with the lock that keeps it in place.
+static SESSION: Mutex<Option<(PathBuf, std::fs::File)>> = Mutex::new(None);
+/// Whether the window the session runs on is risky (see [`risky_adapter`]), set as it opens.
+static WINDOW_RISKY: AtomicBool = AtomicBool::new(false);
 
 /// Opens the log in `dir` for this run (the previous run's becomes `anicraft.previous.log`) and
 /// returns the attempts to try last: the one an earlier session lost its graphics device in (for
 /// [`LOST_STARTS`] starts, ADR 0092), then the ones a start died in (for [`DIED_STARTS`]
-/// starts), the previous start's last of all if its marker is still there. Panics are written
-/// to the log from now on.
-pub fn begin(dir: Option<PathBuf>) -> Vec<String> {
+/// starts), the previous start's last of all if its marker is still there. A session that froze
+/// with the GPU stage (#1166) goes last too, and makes this start use OpenGL first and the CPU
+/// stage (see [`safe_start`]). A screenshot run (`screenshot`) reads and takes no session markers
+/// and is not held back. Panics are written to the log from now on.
+pub fn begin(dir: Option<PathBuf>, screenshot: bool) -> Vec<String> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Never waits: the panic may have happened while the log was being written.
@@ -275,16 +318,23 @@ pub fn begin(dir: Option<PathBuf>) -> Vec<String> {
     let Some(dir) = dir else { return Vec::new() };
     let _ = std::fs::create_dir_all(&dir);
     let died_in = std::fs::read_to_string(dir.join(MARKER_NAME)).ok().map(|s| s.trim().chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
+    // A session that froze with the GPU stage and did not end cleanly is a graphics loss that
+    // this start counts for (#1166): its record is written, then used below. If the record
+    // cannot be written, this start counts the session itself and its markers stay.
+    // The scan for stale sessions and this start's turn of their record run under the folder's
+    // recovery lock: an overlapping start waits, then reads the record the first one wrote.
+    let frozen = if screenshot {
+        None
+    } else {
+        let _recovery = lock_recovery(&dir);
+        match take_stale_sessions(&dir) {
+            Some(label) => Some((label, LOST_STARTS)),
+            None => use_record(&dir, FROZEN_NAME),
+        }
+    };
+    SAFE_START.store(frozen.is_some(), Ordering::Relaxed);
     // This start uses up one of the record's starts.
-    let lost = std::fs::read_to_string(dir.join(LOST_NAME)).ok().and_then(|t| lost_record(&t));
-    match &lost {
-        Some((label, left)) if *left > 1 => {
-            let _ = std::fs::write(dir.join(LOST_NAME), lost_record_text(label, left - 1));
-        }
-        _ => {
-            let _ = std::fs::remove_file(dir.join(LOST_NAME));
-        }
-    }
+    let lost = use_record(&dir, LOST_NAME);
     // A way that killed a start goes last for several starts, not just this one (#335).
     let before = std::fs::read_to_string(dir.join(DIED_NAME)).map(|t| died_records(&t)).unwrap_or_default();
     let (died, died_last) = died_turn(before, died_in.as_deref());
@@ -300,6 +350,9 @@ pub fn begin(dir: Option<PathBuf>) -> Vec<String> {
     if let Some((l, left)) = &lost {
         line(&format!("a session lost its graphics device with {l}: trying it late ({left} more start(s) counting this one)"));
     }
+    if let Some((l, left)) = &frozen {
+        line(&format!("a session on {l} with the GPU stage did not end cleanly and may have frozen the system: this start opens OpenGL first with the CPU stage unless --renderer or ANICRAFT_STAGE_RENDERER=gpu asks otherwise ({left} start(s) counting this one)"));
+    }
     for d in died.iter().filter(|d| died_last.contains(&d.label)) {
         let (label, starts) = (&d.label, d.left + 1);
         if died_in.as_deref() == Some(label.as_str()) {
@@ -308,7 +361,37 @@ pub fn begin(dir: Option<PathBuf>) -> Vec<String> {
             line(&format!("an earlier start stopped while opening the window with {label}: trying it last ({starts} more start(s) counting this one)"));
         }
     }
-    lost.map(|(l, _)| l).into_iter().chain(died_last).collect()
+    lost.map(|(l, _)| l).into_iter().chain(frozen.map(|(l, _)| l)).chain(died_last).collect()
+}
+
+/// Holds the folder's recovery lock (a lock file of its own, so no marker is involved) until the
+/// returned file is dropped. `None` when the lock can't be taken (no file locks here): the scan
+/// then runs unordered, as before.
+fn lock_recovery(dir: &Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(RECOVERY_LOCK_NAME)).ok()?;
+    file.lock().ok().map(|()| file)
+}
+
+/// This start uses up one of the starts a record counts for (`name` in the log folder), and
+/// returns the record as it was: its label and the starts it counted, this one included. The
+/// count goes down durably ([`write_durable`]); if that write fails the old count stays.
+fn use_record(dir: &Path, name: &str) -> Option<(String, u32)> {
+    let record = std::fs::read_to_string(dir.join(name)).ok().and_then(|t| lost_record(&t));
+    match &record {
+        Some((label, left)) if *left > 1 => {
+            let _ = write_durable(dir, name, &lost_record_text(label, left - 1));
+        }
+        _ => {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+    record
+}
+
+/// Whether this start is a safety start (#1166): the last session froze with the GPU stage, so
+/// OpenGL goes first and the CPU draws the stage ([`gl_first`], `gpu_stage::held_back`).
+pub fn safe_start() -> bool {
+    SAFE_START.load(Ordering::Relaxed)
 }
 
 /// The current attempt failed before its window was up: the next starts try it last
@@ -337,6 +420,216 @@ pub fn lost_mid_session() {
         let _ = std::fs::write(d.join(LOST_NAME), lost_record_text(&label, LOST_STARTS));
     }
     line(&format!("the next {LOST_STARTS} starts try {label} late"));
+}
+
+// ----- the session marker (#1166) ---------------------------------------------------------------
+//
+// A marker is a file in the log folder that the session holds locked while it runs. A lock ends
+// with its process, however the process ends (a freeze that is force-quit, a crash, a reboot), so
+// a start that can lock a marker knows its session is over; a marker that is still held belongs
+// to a session running now, and is left alone. A session whose exit hook runs removes its marker;
+// a freeze, a crash or a kill never reaches that hook, so its marker stays.
+
+/// The label in a marker's contents: its first line, trimmed, 200 characters at most. Empty,
+/// oversized or unreadable contents have none, so such a marker is ignored.
+pub fn marker_label(text: &str) -> Option<String> {
+    if text.len() as u64 > MAX_MARKER_BYTES {
+        return None;
+    }
+    let line = text.lines().next()?.trim();
+    (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.chars().take(200).collect())
+}
+
+/// The label a marker file holds, reading at most [`MAX_MARKER_BYTES`] of it.
+fn read_marker(file: &std::fs::File) -> Option<String> {
+    let mut text = String::new();
+    file.take(MAX_MARKER_BYTES + 1).read_to_string(&mut text).ok()?;
+    marker_label(&text)
+}
+
+/// Creates a session's marker in `dir` with `label`. The lock is taken before the label is
+/// written, so a start that reads the label always finds the marker held while its session runs.
+fn write_marker(dir: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("{SESSION_PREFIX}{}-{started:x}-{sequence}", std::process::id()));
+    let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+    // Without locks a dead session can't be told from a live one: such a session has no marker.
+    if file.try_lock().is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(std::io::Error::other("the log folder does not support file locks")); // i18n-exempt: log text
+    }
+    let written = {
+        let mut writer = &file;
+        writer.write_all(label.as_bytes()).and_then(|()| writer.flush())
+    };
+    // The label and the new entry must be on the disk before the GPU stage can draw: a power loss
+    // after a freeze would otherwise leave no marker, or an empty one, for the next start (#1166).
+    // `sync_all` is fsync: on macOS it does not force the drive's own cache (F_FULLFSYNC), which
+    // would need `unsafe` or a libc call the workspace does not allow; the marker still reaches the
+    // OS's storage layer, which is what a freeze (not a power cut) needs.
+    let synced = written.and_then(|()| file.sync_all());
+    if let Err(error) = synced {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    // A failure here does not stop the marker: the file itself is already synced.
+    let _ = sync_dir(dir);
+    Ok((path, file))
+}
+
+/// Makes the folder's entries durable where the OS can sync a folder (Unix; Windows has no way to
+/// open one, so there this is a no-op).
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// Replaces the record `name` in `dir` so that it survives a power loss (#1166): the new text is
+/// synced to a temporary file, renamed over the record, and the folder is synced for the rename.
+/// A failure leaves the old record in place.
+fn write_durable(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let temp = dir.join(format!("{name}.tmp"));
+    let written = std::fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temp, dir.join(name))) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    sync_dir(dir)
+}
+
+/// Ends a marker: the file is removed while its lock is still held, so a start never finds a
+/// marker unlocked that its session is just leaving (it would take it for a freeze). Windows won't
+/// remove a file that is open, so there the lock is released first and the removal tried again.
+fn remove_marker((path, file): (PathBuf, std::fs::File)) {
+    let removed = std::fs::remove_file(&path);
+    drop(file);
+    if removed.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Takes the markers of sessions that did not end cleanly: a marker in `dir` that reads as a label
+/// and that no running session holds locked. The record that makes the next starts safe is
+/// written first, durably (synced, see [`write_durable`]), and the markers go after it, so a crash
+/// or power loss in between leaves the markers for the next start to count again, never a freeze
+/// that nothing counts. Held markers and unreadable ones are left alone. Only marker files count
+/// against [`MAX_SCAN`], so other files in the folder can't hide a marker from the scan.
+///
+/// Returns the label when the record could not be written: the markers then stay, unlocked, for
+/// the next start to count, and this start counts the session itself. `None` otherwise. Callers
+/// hold the recovery lock ([`lock_recovery`]) around this and the record's turn after it.
+fn take_stale_sessions(dir: &Path) -> Option<String> {
+    let mut stale: Vec<((PathBuf, std::fs::File), String)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let markers =
+            entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(SESSION_PREFIX))).take(MAX_SCAN);
+        for entry in markers {
+            let path = entry.path();
+            let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
+            // Held: a session is running on it (or the folder has no locks, so nothing is taken).
+            if file.try_lock().is_err() {
+                continue;
+            }
+            // A session that exits in order removes its marker while it holds the lock, so a marker
+            // that is gone once the lock is ours was ended, not frozen.
+            if !path.exists() {
+                continue;
+            }
+            let Some(label) = read_marker(&file) else { continue };
+            stale.push(((path, file), label));
+        }
+    }
+    let label = stale.first().map(|(_, label)| label.clone())?;
+    if write_durable(dir, FROZEN_NAME, &lost_record_text(&label, LOST_STARTS)).is_err() {
+        return Some(label);
+    }
+    for (marker, _) in stale {
+        remove_marker(marker);
+    }
+    None
+}
+
+/// Marks this session as one on a Metal window with the GPU stage, until [`disarm_session`].
+/// Without a log folder, or with a folder that has no locks, the session has no marker.
+fn arm_session(label: &str) {
+    let Some(dir) = LOG.lock().ok().and_then(|g| g.as_ref().map(|l| l.dir.clone())) else { return };
+    let Ok(mut marker) = SESSION.lock() else { return };
+    if marker.is_some() {
+        return;
+    }
+    match write_marker(&dir, label) {
+        Ok(made) => {
+            *marker = Some(made);
+            line(&format!("the session runs on {label} with the GPU stage; its marker stays until the session ends cleanly"));
+        }
+        Err(error) => line(&format!("the session has no graphics marker ({error}): a freeze would not be noticed at the next start")),
+    }
+}
+
+/// The session exited in order (its exit hook ran, not a window reopening after a lost surface):
+/// its marker goes, so the next start is not held back (#1166). Unsaved work is not a reason to
+/// keep it: the recovery record decides that.
+pub fn disarm_session() {
+    let marker = SESSION.lock().ok().and_then(|mut g| g.take());
+    if let Some(marker) = marker {
+        remove_marker(marker);
+        line("the session exited in order: its graphics marker is removed"); // i18n-exempt: log text
+    }
+}
+
+/// Whether a window on `backend` with this adapter can freeze the whole system (#1166): Metal on
+/// an AMD Radeon card (PCI vendor 0x1002, or a name that says AMD or Radeon).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn risky_adapter(backend: eframe::wgpu::Backend, vendor: u32, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    backend == eframe::wgpu::Backend::Metal && (vendor == 0x1002 || name.contains("amd") || name.contains("radeon"))
+}
+
+/// Whether a session is marked: on a risky window (see [`risky_adapter`]) with the GPU stage.
+pub fn marks_session(risky: bool, stage_on_gpu: bool) -> bool {
+    risky && stage_on_gpu
+}
+
+/// Called as the window opens (after [`log_adapter`]): the session is marked while it runs on a
+/// Metal window on an AMD adapter with the GPU stage (`stage_on_gpu`). Any other window clears
+/// the mark, so a reopened window that isn't risky doesn't leave one behind. The window's risk is
+/// kept for [`stage_changed`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn track_session(rs: Option<&eframe::egui_wgpu::RenderState>, stage_on_gpu: bool) {
+    let risky = rs.is_some_and(|rs| {
+        let info = rs.adapter.get_info();
+        risky_adapter(info.backend, info.vendor, &info.name)
+    });
+    WINDOW_RISKY.store(risky, Ordering::Relaxed);
+    mark_session(stage_on_gpu);
+}
+
+/// The stage renderer changed while the session runs (Preferences): the mark follows it, so a
+/// session that switches to the GPU stage is marked and one that switches back is not.
+pub fn stage_changed(stage_on_gpu: bool) {
+    mark_session(stage_on_gpu);
+}
+
+fn mark_session(stage_on_gpu: bool) {
+    let risky = WINDOW_RISKY.load(Ordering::Relaxed);
+    match current() {
+        Some(label) if marks_session(risky, stage_on_gpu) => arm_session(&label),
+        _ => disarm_session(),
+    }
 }
 
 /// The attempt the window runs on now.
@@ -752,11 +1045,11 @@ mod tests {
                 let health = Session::begin(Some(&root), "parent", None).unwrap().unwrap();
                 let recovery = root.join("Recovery");
                 let described = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
-                described.checkpoint(&sample::demo(), None).unwrap().flush().unwrap();
+                described.checkpoint(&sample::demo(), None, None).unwrap().flush().unwrap();
                 let saver = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
                 let id = saver.id();
                 std::fs::create_dir(recovery.join(format!("{id}.json"))).unwrap();
-                let (result, available) = saver.checkpoint(&sample::demo(), None).unwrap().flush_for_restart();
+                let (result, available) = saver.checkpoint(&sample::demo(), None, None).unwrap().flush_for_restart();
                 assert!(result.is_err() && available);
                 assert!(!recovery.join(format!("{id}.json")).is_file(), "no description was written");
                 assert_eq!(format::load(&recovery::document_path(&recovery, id)).unwrap(), sample::demo());
@@ -958,13 +1251,14 @@ mod tests {
     /// The log, the crash marker and the previous run's log, in a folder of their own.
     #[test]
     fn the_log_keeps_the_previous_run_and_finds_a_crashed_start() {
+        let _serial = BEGIN_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("anicraft-startup-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(begin(Some(dir.clone())).is_empty(), "a first start");
+        assert!(begin(Some(dir.clone()), false).is_empty(), "a first start");
         trying(&Attempt { backend: Dx12, low_power: true }, 1, 3);
         line("hello");
         // Killed here (a driver crash): the marker stays, and the next start finds it.
-        assert_eq!(begin(Some(dir.clone())), ["wgpu DirectX 12, low-power GPU"]);
+        assert_eq!(begin(Some(dir.clone()), false), ["wgpu DirectX 12, low-power GPU"]);
         let previous = std::fs::read_to_string(dir.join(PREVIOUS_LOG_NAME)).unwrap();
         assert!(previous.contains("opening the window with wgpu DirectX 12, low-power GPU (attempt 1 of 3)") && previous.contains("hello"), "{previous}");
         let now = std::fs::read_to_string(dir.join(LOG_NAME)).unwrap();
@@ -981,19 +1275,19 @@ mod tests {
         // way the start died in is still held back (#335), after it.
         lost_mid_session();
         for left in (1..=LOST_STARTS).rev() {
-            assert_eq!(begin(Some(dir.clone())), ["OpenGL", "wgpu DirectX 12, low-power GPU"], "{left} start(s) left");
+            assert_eq!(begin(Some(dir.clone()), false), ["OpenGL", "wgpu DirectX 12, low-power GPU"], "{left} start(s) left");
         }
-        assert_eq!(begin(Some(dir.clone())), ["wgpu DirectX 12, low-power GPU"], "the loss's record is used up");
-        assert!(begin(Some(dir.clone())).is_empty(), "and the dead start's: 5 starts, counting the one after it");
+        assert_eq!(begin(Some(dir.clone()), false), ["wgpu DirectX 12, low-power GPU"], "the loss's record is used up");
+        assert!(begin(Some(dir.clone()), false).is_empty(), "and the dead start's: 5 starts, counting the one after it");
         // It gets its chance, and dies again: held back five times as long.
         trying(&Attempt { backend: Dx12, low_power: true }, 1, 3);
         for start in 0..DIED_STARTS[1] {
-            assert_eq!(begin(Some(dir.clone())), ["wgpu DirectX 12, low-power GPU"], "start {start}");
+            assert_eq!(begin(Some(dir.clone()), false), ["wgpu DirectX 12, low-power GPU"], "start {start}");
             // Each of those starts comes up another way, which changes nothing for this one.
             trying(&Attempt { backend: OpenGl, low_power: false }, 2, 3);
             (0..STARTED_AFTER).for_each(|_| frame());
         }
-        assert!(begin(Some(dir.clone())).is_empty());
+        assert!(begin(Some(dir.clone()), false).is_empty());
         // This time it comes up: forgotten, so a later death starts from five again.
         trying(&Attempt { backend: Dx12, low_power: true }, 1, 3);
         (0..STARTED_AFTER).for_each(|_| frame());
@@ -1005,9 +1299,9 @@ mod tests {
         trying(&Attempt { backend: OpenGl, low_power: false }, 2, 3);
         (0..STARTED_AFTER).for_each(|_| frame());
         for _ in 1..DIED_STARTS[0] {
-            assert_eq!(begin(Some(dir.clone())), ["wgpu (automatic)"]);
+            assert_eq!(begin(Some(dir.clone()), false), ["wgpu (automatic)"]);
         }
-        assert!(begin(Some(dir.clone())).is_empty());
+        assert!(begin(Some(dir.clone()), false).is_empty());
         let _ = std::fs::remove_file(dir.join(DIED_NAME));
         // A panic is written down.
         let _ = std::panic::catch_unwind(|| panic!("the driver said no"));
@@ -1016,6 +1310,199 @@ mod tests {
         if let Ok(mut g) = LOG.lock() {
             *g = None;
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tests that start the log (`begin`) share its folder, the frame counter and the safe-start
+    /// flag: they take turns.
+    static BEGIN_TESTS: Mutex<()> = Mutex::new(());
+
+    /// A folder for one test's markers, empty.
+    fn marker_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("anicraft-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// #1166: only Metal on an AMD card (by vendor or by name) can freeze the system this way;
+    /// other ways and other cards are not marked.
+    #[test]
+    fn only_metal_on_an_amd_card_is_marked() {
+        use eframe::wgpu::Backend;
+        assert!(risky_adapter(Backend::Metal, 0x1002, "AMD Radeon RX 6800"));
+        assert!(risky_adapter(Backend::Metal, 0, "AMD Radeon Pro 560"), "the name counts too");
+        assert!(!risky_adapter(Backend::Metal, 0x8086, "Intel UHD Graphics 630"));
+        assert!(!risky_adapter(Backend::Vulkan, 0x1002, "AMD Radeon RX 6800"), "Vulkan is another way");
+        assert!(!risky_adapter(Backend::Dx12, 0x1002, "AMD Radeon RX 6800"));
+    }
+
+    /// Switching the stage mid-session moves the mark with it: the GPU stage on a risky window
+    /// is marked, the CPU stage is not (so switching back clears it), and a window that isn't
+    /// risky is never marked.
+    #[test]
+    fn switching_the_stage_marks_and_unmarks_a_risky_session() {
+        assert!(!marks_session(true, false), "the CPU stage has nothing to freeze, so switching back unmarks");
+        assert!(marks_session(true, true), "the GPU stage on a risky window is marked");
+        assert!(!marks_session(false, true), "another window is not marked");
+    }
+
+    /// A marker's contents are read as one label on the first line; what isn't one (empty,
+    /// oversized, with control characters) is ignored, so it can't make a start safe.
+    #[test]
+    fn a_marker_reads_as_a_label_or_is_ignored() {
+        assert_eq!(marker_label("wgpu (automatic)\n"), Some("wgpu (automatic)".into()));
+        assert_eq!(marker_label("  OpenGL  "), Some("OpenGL".into()));
+        assert_eq!(marker_label(""), None);
+        assert_eq!(marker_label("\nwgpu Metal"), None, "an empty first line");
+        assert_eq!(marker_label("wgpu\u{0}Metal"), None);
+        assert_eq!(marker_label(&"a".repeat(MAX_MARKER_BYTES as usize + 1)), None, "oversized");
+    }
+
+    /// Two sessions at once (#1166): each has its own marker, a running one is never taken as
+    /// stale, a clean exit removes only its own, and a session that ends without one is taken
+    /// once.
+    #[test]
+    fn a_running_session_is_never_taken_and_a_clean_exit_takes_only_its_own() {
+        let dir = marker_folder("markers-running");
+        let (first_path, first) = write_marker(&dir, "wgpu (automatic)").unwrap();
+        let second = write_marker(&dir, "wgpu (automatic)").unwrap();
+        take_stale_sessions(&dir);
+        assert!(first_path.is_file() && !dir.join(FROZEN_NAME).exists(), "both are running: nothing is taken");
+        remove_marker(second);
+        take_stale_sessions(&dir);
+        assert!(first_path.is_file() && !dir.join(FROZEN_NAME).exists(), "the other one is still running");
+        // The first session ends without a clean exit: its lock ends with the process.
+        drop(first);
+        take_stale_sessions(&dir);
+        assert!(!first_path.exists(), "taken");
+        assert_eq!(lost_record(&std::fs::read_to_string(dir.join(FROZEN_NAME)).unwrap()), Some(("wgpu (automatic)".into(), LOST_STARTS)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Markers that don't read as a label (empty, binary, oversized) and files that aren't
+    /// markers are left alone: nothing is taken, so nothing counts.
+    #[test]
+    fn a_marker_that_does_not_read_is_left_alone() {
+        let dir = marker_folder("markers-unreadable");
+        std::fs::write(dir.join(format!("{SESSION_PREFIX}empty")), "").unwrap();
+        std::fs::write(dir.join(format!("{SESSION_PREFIX}binary")), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(dir.join(format!("{SESSION_PREFIX}huge")), "x".repeat(MAX_MARKER_BYTES as usize + 1)).unwrap();
+        std::fs::write(dir.join("unrelated.txt"), "wgpu (automatic)").unwrap();
+        take_stale_sessions(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4, "nothing was taken");
+        assert!(!dir.join(FROZEN_NAME).exists(), "and nothing counts");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1166: a session that froze on Metal with the GPU stage leaves its marker, and the next
+    /// starts are safe for [`LOST_STARTS`] starts, this one included: OpenGL first and the CPU
+    /// stage. A session still running is not a freeze, a screenshot run takes nothing, and a
+    /// clean exit leaves nothing behind.
+    #[test]
+    fn a_frozen_metal_session_makes_the_next_starts_safe_for_a_few_starts() {
+        let _serial = BEGIN_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = marker_folder("startup-frozen");
+        let (live_path, live) = write_marker(&dir, "wgpu (automatic)").unwrap();
+        assert!(begin(Some(dir.clone()), false).is_empty() && !safe_start(), "a running session is not a freeze");
+        assert!(live_path.is_file());
+        // The system froze and the session was ended: its lock went with the process.
+        drop(live);
+        assert!(begin(Some(dir.clone()), true).is_empty() && !safe_start(), "a screenshot run takes no marker");
+        assert!(live_path.is_file(), "and leaves it for the next start");
+        assert_eq!(begin(Some(dir.clone()), false), ["wgpu (automatic)"]);
+        assert!(safe_start());
+        assert!(!live_path.exists(), "taken once");
+        for _ in 1..LOST_STARTS {
+            assert_eq!(begin(Some(dir.clone()), false), ["wgpu (automatic)"]);
+            assert!(safe_start());
+        }
+        assert!(begin(Some(dir.clone()), false).is_empty());
+        assert!(!safe_start(), "then the GPU stage gets its chance again");
+        // A clean exit leaves nothing for the next start.
+        let (clean_path, clean) = write_marker(&dir, "wgpu (automatic)").unwrap();
+        remove_marker((clean_path, clean));
+        assert!(begin(Some(dir.clone()), false).is_empty() && !safe_start());
+        if let Ok(mut g) = LOG.lock() {
+            *g = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1166: on a safety start OpenGL is tried first, and the other ways keep their order.
+    #[test]
+    fn a_safety_start_tries_opengl_first() {
+        let planned = plan(None, Auto, WINDOWS, &["wgpu (automatic)".into()]);
+        assert_eq!(labels(&planned), ["wgpu DirectX 12, low-power GPU", "OpenGL", "wgpu (automatic)"]);
+        assert_eq!(labels(&gl_first(planned.clone(), &[])), ["OpenGL", "wgpu DirectX 12, low-power GPU", "wgpu (automatic)"]);
+        // OpenGL killed a start before: it stays last, and the other ways keep their order.
+        assert_eq!(labels(&gl_first(planned.clone(), &["OpenGL".into()])), labels(&planned));
+    }
+
+    /// #1166: a record that cannot be written keeps the markers for the next start to count, and
+    /// this start counts the session itself.
+    #[test]
+    fn a_frozen_record_that_cannot_be_written_keeps_the_markers() {
+        let dir = marker_folder("markers-record-failed");
+        let (path, file) = write_marker(&dir, "wgpu (automatic)").unwrap();
+        drop(file);
+        // A folder where the record should be: nothing can be written over it.
+        std::fs::create_dir(dir.join(FROZEN_NAME)).unwrap();
+        assert_eq!(take_stale_sessions(&dir), Some("wgpu (automatic)".into()));
+        assert!(path.is_file(), "the marker stays for the next start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1166: a start that uses up one of a record's starts writes the lower count in place of
+    /// the old one, through the temporary copy, which is renamed away.
+    #[test]
+    fn a_record_counts_down_through_a_durable_replacement() {
+        let dir = marker_folder("record-count");
+        std::fs::write(dir.join(FROZEN_NAME), lost_record_text("wgpu (automatic)", LOST_STARTS)).unwrap();
+        let used = use_record(&dir, FROZEN_NAME);
+        assert_eq!(used, Some(("wgpu (automatic)".into(), LOST_STARTS)), "this start counts for the record as it was");
+        let left = lost_record(&std::fs::read_to_string(dir.join(FROZEN_NAME)).unwrap()).map(|(_, left)| left);
+        assert!(left.is_some_and(|left| left < LOST_STARTS), "the record counts down");
+        assert!(!dir.join(format!("{FROZEN_NAME}.tmp")).exists(), "the temporary copy is renamed away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1166: the session's marker follows the stage it runs. A risky window on the GPU stage is
+    /// marked while the session runs, switching the stage back unmarks it, a window that isn't
+    /// risky is never marked, and a session that exits in order takes its marker. A marker that
+    /// can't be made is logged, and the session runs without one.
+    #[test]
+    fn the_session_marker_follows_the_stage_and_ends_with_the_session() {
+        let _serial = BEGIN_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = marker_folder("session-follows-stage");
+        assert!(begin(Some(dir.clone()), false).is_empty());
+        trying(&Attempt { backend: Metal, low_power: true }, 1, 1);
+        let session_markers =
+            || std::fs::read_dir(&dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(SESSION_PREFIX)).count();
+        WINDOW_RISKY.store(true, Ordering::Relaxed);
+        stage_changed(true);
+        assert_eq!(session_markers(), 1, "a risky window on the GPU stage is marked");
+        stage_changed(false);
+        assert_eq!(session_markers(), 0, "the CPU stage has nothing to freeze: switching back unmarks");
+        stage_changed(true);
+        disarm_session();
+        assert_eq!(session_markers(), 0, "a session that exits in order takes its marker");
+        track_session(None, true);
+        assert_eq!(session_markers(), 0, "a window that is not risky is not marked");
+        // The log folder is gone: the marker can't be made, and the session says so.
+        WINDOW_RISKY.store(true, Ordering::Relaxed);
+        {
+            let mut guard = LOG.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(log) = guard.as_mut() {
+                log.dir = dir.join("gone");
+            }
+        }
+        stage_changed(true);
+        assert_eq!(session_markers(), 0, "no marker was made");
+        if let Ok(mut g) = LOG.lock() {
+            *g = None;
+        }
+        WINDOW_RISKY.store(false, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

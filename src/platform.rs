@@ -704,6 +704,7 @@ pub fn unavailable(cmd: &str) -> Option<&'static str> {
     match cmd {
         "file.export_video" => Some(tr_noop!("Video export isn't available in a web browser yet: use the desktop app, or export an animated GIF or a PNG sequence")),
         "file.import_video" | "file.video_info" | "layer.set_video" => Some(tr_noop!("Importing video runs ffmpeg, which a web browser can't start: use the desktop app, or import the frames as PNG images")),
+        "file.import_image_sequence" => Some(tr_noop!("A web browser hands over one file at a time, not the folder around it: use the desktop app to import an image sequence")),
         "plugin.install" | "plugin.remove" | "plugin.reload" => Some(tr_noop!("Plug-ins are installed into a folder on your computer: use the desktop app")),
         "desktop.integrate" | "desktop.remove" | "desktop.status" => Some(tr_noop!("The applications menu belongs to an AppImage on Linux: use the desktop app")),
         "file.save_as_template" => Some(tr_noop!("Your templates are kept in a folder on your computer: use the desktop app (the built-in templates work here)")),
@@ -1145,6 +1146,7 @@ pub fn filters(cmd: &str) -> (&'static str, &'static [&'static str]) {
         "file.export_video" => (tr_noop!("Video (MP4 or WebM)"), &["mp4", "webm"]),
         // Whatever the ffmpeg on this computer reads (ADR 0116); these are the common ones.
         "file.import_video" | "layer.set_video" => (tr_noop!("Video"), &["mp4", "mov", "m4v", "webm", "mkv", "avi", "mpg", "mpeg", "wmv", "flv", "ogv", "gif"]),
+        "file.import_image_sequence" => (tr_noop!("Image"), &["png", "jpg", "jpeg", "bmp", "webp", "gif"]),
         // Opening also imports .fla archives, .xfl packages and Lottie animations.
         "file.open" => (tr_noop!("Documents"), &["anicraft", "fla", "xfl", "lottie", "json"]),
         "plugin.install" => (tr_noop!("WebAssembly plug-in"), &["wasm"]),
@@ -1160,7 +1162,7 @@ pub fn filters(cmd: &str) -> (&'static str, &'static [&'static str]) {
 
 /// Commands that read a file the user picks (the others write one, or a folder of them).
 pub fn reads_file(cmd: &str) -> bool {
-    matches!(cmd, "file.open" | "plugin.install" | "file.import" | "file.import_video" | "layer.set_video" | "file.import_to_library" | "brush.preset_import" | "filter.preset_import" | "swatch.import" | "data.import_table" | "macro.run" | "macro.import")
+    matches!(cmd, "file.open" | "plugin.install" | "file.import" | "file.import_video" | "file.import_image_sequence" | "layer.set_video" | "file.import_to_library" | "brush.preset_import" | "filter.preset_import" | "swatch.import" | "data.import_table" | "macro.run" | "macro.import")
 }
 
 /// A save dialog's suggestion split into the folder it opens in and the name in its field: a

@@ -226,3 +226,133 @@ fn clicking_the_zoom_field_selects_the_old_number() {
     key(&ctx, &mut app, egui::Key::Enter, Modifiers::NONE);
     assert!((app.view.zoom - 1.5).abs() < 0.01, "typed 150% over the selected 100% zooms to 1.5, got {}", app.view.zoom);
 }
+
+#[test]
+fn presets_cancel_or_step_from_the_manual_scale_without_starting_playback() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+    settle(&ctx, &mut app);
+    app.view.fit = false;
+    app.view.zoom = 1.0;
+    settle(&ctx, &mut app);
+    let before = (app.s.history_len(), app.view.zoom);
+    let (field, arrow) = zoom_rects(&ctx);
+    assert!(field.right() <= arrow.left(), "typing and choosing a preset have separate targets");
+    click(&ctx, &mut app, arrow.center(), Modifiers::NONE);
+    key(&ctx, &mut app, egui::Key::ArrowDown, Modifiers::NONE);
+    key(&ctx, &mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.view.zoom, before.1, "leaving a highlighted preset does not apply it");
+    // Escape returns focus to the opener. Reopen by keyboard to step from the checked row.
+    key(&ctx, &mut app, egui::Key::Enter, Modifiers::NONE);
+    assert!(!app.playing, "Enter reopens the menu without reaching Play");
+    key(&ctx, &mut app, egui::Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(app.view.zoom, before.1, "moving the highlight keeps the manual zoom");
+    key(&ctx, &mut app, egui::Key::Enter, Modifiers::NONE);
+    assert_eq!(app.view.zoom, 2.0, "Down moves from 100% to 200%");
+    assert!(!app.playing, "the menu owns Enter");
+    assert!(!app.view.fit && app.zoom_text.is_none());
+    assert_eq!(app.s.history_len(), before.0, "view controls leave document history alone");
+}
+
+#[test]
+fn tab_commits_a_typed_percentage_once_and_a_nonfinite_draft_cannot_move_the_stage() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+    settle(&ctx, &mut app);
+    for (draft, expected) in [("132.5%", 1.325), ("NaN", 1.325)] {
+        let (field, _) = zoom_rects(&ctx);
+        click(&ctx, &mut app, field.center(), Modifiers::NONE);
+        clear_field(&ctx, &mut app);
+        let old = app.view.zoom;
+        type_text(&ctx, &mut app, draft);
+        assert_eq!(old, app.view.zoom, "drafting leaves the canvas in place");
+        key(&ctx, &mut app, egui::Key::Tab, Modifiers::NONE);
+        assert!(app.zoom_text.is_none(), "Tab leaves the editing stop");
+        assert!((app.view.zoom - expected).abs() < 1e-6, "valid decimal with percent sign or unchanged prior zoom");
+    }
+}
+
+#[test]
+fn opening_zoom_context_menu_keeps_draft_without_committing() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+    settle(&ctx, &mut app);
+    app.view.fit = false;
+    app.view.zoom = 1.0;
+    settle(&ctx, &mut app);
+
+    let (field, _) = zoom_rects(&ctx);
+    click(&ctx, &mut app, field.center(), Modifiers::NONE);
+    type_text(&ctx, &mut app, "150");
+    assert_eq!(app.view.zoom, 1.0, "typing alone leaves zoom unchanged");
+    assert_eq!(app.zoom_text.as_ref().map(|d| d.text.as_str()), Some("150"));
+
+    // Right-click opens the Craft field edit context menu; the draft stays open and zoom does not commit.
+    let at = field.center();
+    let right = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Modifiers::NONE);
+    frame(&ctx, &mut app, vec![right(true)], Modifiers::NONE);
+    frame(&ctx, &mut app, vec![right(false)], Modifiers::NONE);
+    settle(&ctx, &mut app);
+    assert!(crate::interface::overlay_open(&ctx), "zoom field context menu opened");
+    assert_eq!(app.view.zoom, 1.0, "opening context menu did not commit 150%");
+    assert_eq!(app.zoom_text.as_ref().map(|d| d.text.as_str()), Some("150"), "zoom draft kept while context menu is open");
+
+    // Closing the context menu with Escape leaves the draft intact; Enter then commits 150%.
+    key(&ctx, &mut app, egui::Key::Escape, Modifiers::NONE);
+    assert!(!crate::interface::overlay_open(&ctx), "Escape closed context menu");
+    assert_eq!(app.view.zoom, 1.0);
+    assert_eq!(app.zoom_text.as_ref().map(|d| d.text.as_str()), Some("150"));
+    key(&ctx, &mut app, egui::Key::Enter, Modifiers::NONE);
+    assert!((app.view.zoom - 1.5).abs() < 0.01, "Enter committed 150%, got {}", app.view.zoom);
+}
+
+#[test]
+fn escape_cancels_zoom_draft_and_edit_menu_actions_keep_focus_and_draft() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+    settle(&ctx, &mut app);
+    app.view.fit = false;
+    app.view.zoom = 1.0;
+    settle(&ctx, &mut app);
+
+    // 1. Typing "150" and pressing Escape cancels without zooming.
+    let (field, _) = zoom_rects(&ctx);
+    click(&ctx, &mut app, field.center(), Modifiers::NONE);
+    type_text(&ctx, &mut app, "150");
+    assert_eq!(app.zoom_text.as_ref().map(|d| d.text.as_str()), Some("150"));
+    key(&ctx, &mut app, egui::Key::Escape, Modifiers::NONE);
+    assert!(app.zoom_text.is_none(), "Escape ended zoom edit");
+    assert!((app.view.zoom - 1.0).abs() < 1e-6, "Escape cancelled typed 150%, got {}", app.view.zoom);
+
+    // 2. Right-clicking and choosing Copy / Cut keeps the zoom draft focused without prematurely committing.
+    let (field, _) = zoom_rects(&ctx);
+    click(&ctx, &mut app, field.center(), Modifiers::NONE);
+    type_text(&ctx, &mut app, "150");
+    let at = field.center();
+    let right = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Modifiers::NONE);
+    frame(&ctx, &mut app, vec![right(true)], Modifiers::NONE);
+    frame(&ctx, &mut app, vec![right(false)], Modifiers::NONE);
+    settle(&ctx, &mut app);
+    assert!(crate::interface::overlay_open(&ctx), "zoom EditMenu opened");
+    let mut copy_pt = None;
+    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() }, |ui| app.frame(ui));
+    if let Some(tree) = out.platform_output.accesskit_update {
+        copy_pt = tree
+            .nodes
+            .into_iter()
+            .find(|(_, n)| !n.is_hidden() && n.label() == Some("Copy"))
+            .and_then(|(_, n)| n.bounds())
+            .map(|b| egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32));
+    }
+    let copy_pt = copy_pt.expect("Copy in zoom EditMenu");
+    click(&ctx, &mut app, copy_pt, Modifiers::NONE);
+    assert!(!crate::interface::overlay_open(&ctx), "Copy closed EditMenu");
+    assert_eq!(app.zoom_text.as_ref().map(|d| d.text.as_str()), Some("150"), "Copy kept zoom draft alive");
+    assert!((app.view.zoom - 1.0).abs() < 1e-6, "Copy did not commit zoom");
+    type_text(&ctx, &mut app, "200");
+    key(&ctx, &mut app, egui::Key::Enter, Modifiers::NONE);
+    assert!((app.view.zoom - 2.0).abs() < 0.01, "typing after Copy replaced selected draft and committed 200%, got {}", app.view.zoom);
+}

@@ -15,6 +15,7 @@
 //!
 //! Behaviour learned from Adobe's public help page on the frame picker; nothing was copied.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::prefs::ThumbnailBackground;
@@ -278,7 +279,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         app.frame_picker.pinned = None;
     }
     let Some(symbol) = app.frame_picker.pinned.or(picked.as_ref().map(|p| p.symbol)) else {
-        ui.label(text(Type::Caption, tr!("Select a graphic symbol instance on the stage to choose the frame it starts on.")));
+        ui.caption(text(Type::Caption, tr!("Select a graphic symbol instance on the stage to choose the frame it starts on.")));
         return;
     };
     // Another symbol starts on its first page.
@@ -292,8 +293,8 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     // ---- what it is for, and the pin ----
     ui.horizontal(|ui| {
         let frames = trn!("{n} frame", "{n} frames", total);
-        ui.label(text(Type::Label, name.as_str()));
-        ui.label(text(Type::Data, frames));
+        ui.caption(text(Type::Label, name.as_str()));
+        ui.caption(text(Type::Data, frames));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut pinned = app.frame_picker.pinned.is_some();
             if crate::theme::checkbox(ui, &mut pinned, tr!("Pin")).on_hover_text(tr!("Stay on this symbol whatever is selected; a pick then goes to its instance at the playhead")).named(tr!("Pin this symbol")).changed() {
@@ -302,16 +303,16 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     if kind != SymbolKind::Graphic {
-        ui.label(text(Type::Caption, tr!("A movie clip or button plays its own timeline, so its first frame has no effect. Set the instance's symbol Type to Graphic in Properties to pose it frame by frame.")));
+        ui.caption(text(Type::Caption, tr!("A movie clip or button plays its own timeline, so its first frame has no effect. Set the instance's symbol Type to Graphic in Properties to pose it frame by frame.")));
     }
 
     // ---- looping, and Create Keyframe ----
     ui.horizontal_wrapped(|ui| {
         if let Some(p) = &mine {
-            ui.label(tr!("Looping"));
-            egui::ComboBox::from_id_salt("frame_picker_loop").selected_text(loop_name(p.mode)).show_ui(ui, |ui| {
+            ui.caption(tr!("Looping"));
+            crate::interface::Picker::new("frame_picker_loop").selected_text(loop_name(p.mode)).show_ui(ui, |ui| {
                 for (m, key) in [(LoopMode::Loop, "loop"), (LoopMode::PlayOnce, "play_once"), (LoopMode::SingleFrame, "single_frame")] {
-                    if ui.selectable_label(m == p.mode, loop_name(m)).clicked() && m != p.mode {
+                    if ui.choice(m == p.mode, loop_name(m)).clicked() && m != p.mode {
                         app.run("element.set_loop", json!({"loop": key}));
                     }
                 }
@@ -329,11 +330,11 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     // ---- which frames, and how they show ----
     ui.horizontal_wrapped(|ui| {
         let was = app.frame_picker.keys_only;
-        egui::ComboBox::from_id_salt("frame_picker_filter").selected_text(if was { tr!("Keyframes only") } else { tr!("All frames") }).show_ui(ui, |ui| {
-            if ui.selectable_label(!was, tr!("All frames")).clicked() {
+        crate::interface::Picker::new("frame_picker_filter").selected_text(if was { tr!("Keyframes only") } else { tr!("All frames") }).show_ui(ui, |ui| {
+            if ui.choice(!was, tr!("All frames")).clicked() {
                 app.frame_picker.keys_only = false;
             }
-            if ui.selectable_label(was, tr!("Keyframes only")).on_hover_text(tr!("Only the frames where a keyframe starts: one per drawn pose")).clicked() {
+            if ui.choice(was, tr!("Keyframes only")).on_hover_text(tr!("Only the frames where a keyframe starts: one per drawn pose")).clicked() {
                 app.frame_picker.keys_only = true;
             }
         })
@@ -343,21 +344,21 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
             app.frame_picker.from = 0;
         }
         for (v, label, tip) in [(View::Thumbnails, tr!("Pictures"), tr!("Frames as pictures in a grid")), (View::List, tr!("List"), tr!("One frame a row, with its number and label"))] {
-            if ui.selectable_label(app.frame_picker.view == v, label).on_hover_text(tip).clicked() {
+            if ui.choice(app.frame_picker.view == v, label).on_hover_text(tip).clicked() {
                 app.frame_picker.view = v;
             }
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(tr!("Background"));
+        ui.caption(tr!("Background"));
         let now = app.prefs.thumbnail_background;
         let mut choice = now;
         let shown = ThumbnailBackground::ALL.iter().find(|(v, _)| *v == now).map_or("", |(_, label)| crate::i18n::t(label));
-        egui::ComboBox::from_id_salt("frame_picker_background")
+        crate::interface::Picker::new("frame_picker_background")
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for (v, label) in ThumbnailBackground::ALL {
-                    ui.selectable_value(&mut choice, v, crate::i18n::t(label));
+                    ui.choose(&mut choice, v, crate::i18n::t(label));
                 }
             })
             .response
@@ -400,7 +401,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     let mut move_focus: Option<usize> = None;
     let base = ui.make_persistent_id("frame_picker_cells");
     if rows.is_empty() {
-        ui.label(text(Type::Caption, tr!("This symbol has no frames to show.")));
+        ui.caption(text(Type::Caption, tr!("This symbol has no frames to show.")));
     }
     egui::ScrollArea::vertical().id_salt("frame_picker_scroll").max_height(height).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
@@ -501,14 +502,14 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     if pager {
         ui.horizontal(|ui| {
             let from = app.frame_picker.from;
-            if ui.add_enabled(from > 0, egui::Button::new(tr!("Earlier"))).on_hover_text(tr!("The frames before these")).named(tr!("Earlier frames")).clicked() {
+            if ui.add_enabled(from > 0, crate::interface::Action::new(tr!("Earlier"))).on_hover_text(tr!("The frames before these")).named(tr!("Earlier frames")).clicked() {
                 // Keyframes only: back to the start (keyframes aren't evenly spaced).
                 app.frame_picker.from = if app.frame_picker.keys_only { 0 } else { from.saturating_sub(PAGE) };
             }
             if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
-                ui.label(text(Type::Data, tr!("{first}–{last} of {total}", first = a.frame + 1, last = b.frame + 1, total = total)));
+                ui.caption(text(Type::Data, tr!("{first}–{last} of {total}", first = a.frame + 1, last = b.frame + 1, total = total)));
             }
-            if ui.add_enabled(next.is_some(), egui::Button::new(tr!("Later"))).on_hover_text(tr!("The frames after these")).named(tr!("Later frames")).clicked()
+            if ui.add_enabled(next.is_some(), crate::interface::Action::new(tr!("Later"))).on_hover_text(tr!("The frames after these")).named(tr!("Later frames")).clicked()
                 && let Some(n) = next
             {
                 app.frame_picker.from = n;

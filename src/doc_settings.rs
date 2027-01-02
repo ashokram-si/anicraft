@@ -3,6 +3,7 @@
 //! Cancel changes nothing. The same values are in Properties while nothing is selected, where
 //! they change live.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DIALOG, Type, form_row, text, with_type};
@@ -57,29 +58,29 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         ui.set_min_width(340.0);
         let entered = |ui: &egui::Ui, r: &egui::Response| r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         form_row(ui, FORM_LABEL_DIALOG, tr!("Stage size"), |ui| {
-            let w = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.width).range(1..=MAX_EDGE).suffix(" px"))).named(tr!("Stage width")).on_hover_text(tr!("The stage's width, in pixels"));
+            let w = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.width).live().range(1..=MAX_EDGE).suffix(" px"))).named(tr!("Stage width")).on_hover_text(tr!("The stage's width, in pixels"));
             if d.focus {
                 w.request_focus();
                 d.focus = false;
             }
             submit |= entered(ui, &w);
-            let h = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.height).range(1..=MAX_EDGE).suffix(" px"))).named(tr!("Stage height")).on_hover_text(tr!("The stage's height, in pixels"));
+            let h = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.height).live().range(1..=MAX_EDGE).suffix(" px"))).named(tr!("Stage height")).on_hover_text(tr!("The stage's height, in pixels"));
             submit |= entered(ui, &h);
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Frame rate"), |ui| {
-            let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.fps).range(1.0..=MAX_FPS).suffix(" fps").speed(0.1).max_decimals(2))).named(tr!("Frame rate")).on_hover_text(tr!("Frames shown each second"));
+            let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.fps).live().range(1.0..=MAX_FPS).suffix(" fps").speed(0.1).max_decimals(2))).named(tr!("Frame rate")).on_hover_text(tr!("Frames shown each second"));
             submit |= entered(ui, &r);
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Stage colour"), |ui| {
             crate::colour::button(ui, &mut d.background).named(tr!("Stage colour"));
         });
-        ui.label(text(Type::Caption, tr!("The artwork keeps its place and size: the stage changes around it.")));
+        ui.caption(text(Type::Caption, tr!("The artwork keeps its place and size: the stage changes around it.")));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(tr!("OK")).clicked() {
+            if ui.action(tr!("OK")).clicked() {
                 submit = true;
             }
-            if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if ui.action(tr!("Cancel")).clicked() || (!crate::interface::any_popup_open(ctx) && ui.input(|i| i.key_pressed(Key::Escape))) {
                 cancel = true;
             }
         });

@@ -22,6 +22,7 @@
 #[macro_use]
 mod i18n;
 mod a11y;
+mod interface;
 mod actions_panel;
 mod aids_dialog;
 mod app;
@@ -122,6 +123,7 @@ mod startup;
 mod templates;
 mod test_movie;
 mod video_import;
+mod sequence_import;
 mod theme;
 mod theme_file;
 mod timeline;
@@ -239,6 +241,9 @@ impl Nightly {
 fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reopening: bool, nightly: Nightly) -> eframe::Result {
     let native = attempt.options(eframe::NativeOptions {
         viewport: platform::viewport(egui::ViewportBuilder::default().with_title(platform::name()).with_inner_size([1600.0, 940.0]).with_min_inner_size([960.0, 600.0])),
+        // No winit option here: `with_close_requested_on_terminate` sends a close request to every
+        // window, the floating panels included, so Cmd-Q closed them and cancelling lost them. A quit
+        // now ends in its exit hook (`App::on_exit`), which removes the graphics marker (#1166).
         ..Default::default()
     });
     // The embedded interface font joins the text library before anything lays text out:
@@ -268,19 +273,10 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
                     a.request("file.open", serde_json::json!({ "path": path }));
                 }
             }
-            // The previous Nightly session did not finish, or this window cannot record its own:
-            // said once, in the status bar, as the recovery notes are.
-            if nightly.previous_unclean {
-                a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
-                // The status bar holds one line, and a document's own report below replaces this one
-                // before the first frame: only a start with nothing to add counts as having said it.
-                if matches!(report, Opened::Quiet) {
-                    nightly.notice_shown.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            } else if nightly.health_warning {
-                a.status_err(tr!(
-                    "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
-                ));
+            // A Metal window on an AMD card with the GPU stage is marked until the session ends
+            // cleanly; a screenshot run is never marked (#1166).
+            if options.shot.is_none() {
+                startup::track_session(cc.wgpu_render_state.as_ref(), gpu_stage::wanted(a.prefs.stage_renderer) == prefs::StageRenderer::Gpu && gpu_stage::AVAILABLE);
             }
             // macOS has no return path from run_native. A screenshot can also exit
             // here with a write error, so finish the profile before publishing it.
@@ -297,6 +293,37 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
             // No document to open: the start screen, unless it was switched off (ADR 0059).
             if starting_fresh && a.prefs.start_screen {
                 start::open(&mut a);
+            }
+            // The status bar says when the stage is not drawn by the GPU this start (#1166). It is
+            // set after the start screen, which also reports in the status bar and would otherwise
+            // replace it before the first frame. The status bar holds one line, so the Nightly
+            // notices below come after it; a Nightly notice that isn't shown stays for the next
+            // start (`notice_shown`).
+            if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
+                let hold = tr!(
+                    "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
+                );
+                // The health warning is not kept for the next start, so it shares the line with the
+                // safety notice rather than being replaced by it.
+                if nightly.health_warning {
+                    let health = tr!(
+                        "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
+                    );
+                    a.status_err(format!("{hold} {health}"));
+                } else {
+                    a.status_err(hold);
+                }
+            } else if nightly.previous_unclean {
+                a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
+                // The status bar holds one line, and a document's own report below replaces this one
+                // before the first frame: only a start with nothing to add counts as having said it.
+                if matches!(report, Opened::Quiet) {
+                    nightly.notice_shown.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            } else if nightly.health_warning {
+                a.status_err(tr!(
+                    "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
+                ));
             }
             a.preview_look(&cc.egui_ctx, look.theme, look.theme_file.as_deref(), look.scale_percent.map(|pct| pct / 100.0));
             // `--control`: an assistant can edit this window live (ADR 0104).
@@ -631,7 +658,7 @@ fn main() -> eframe::Result {
     // The window: the graphics asked for, then this platform's order down to OpenGL. A way that
     // fails or panics before the window is up falls through to the next; a start that died
     // inside a driver last time tries that way last (#207, `startup`).
-    let mut last = startup::begin(platform::log_dir());
+    let mut last = startup::begin(platform::log_dir(), options.shot.is_some());
     // Nightly's own health record (`src/nightly_session.rs`): no document names or diagnostics,
     // just whether the last session finished. Stable passes no root and touches nothing.
     let (nightly_record, health_warning) = match nightly_session::Session::begin_with_health(
@@ -663,7 +690,9 @@ fn main() -> eframe::Result {
             let attempts = if let Some(failed) = failed_backend {
                 startup::recovery_plan(failed, &platform_attempts, platform::window_backends(platform::OS), &last)
             } else {
-                startup::plan(forced, prefs::Prefs::load().window_backend, &platform_attempts, &last)
+                let planned = startup::plan(forced, prefs::Prefs::load().window_backend, &platform_attempts, &last);
+                // A safety start (#1166) tries OpenGL first; a way asked for on the command line still goes first.
+                if startup::safe_start() && forced.is_none() { startup::gl_first(planned, &last) } else { planned }
             };
             for (n, attempt) in attempts.iter().enumerate() {
                 startup::trying(attempt, n + 1, attempts.len());
@@ -687,6 +716,9 @@ fn main() -> eframe::Result {
                             break;
                         }
                         startup::line("closed");
+                        // The window closed normally: a session that ran on Metal with the GPU stage
+                        // exited in order (#1166).
+                        startup::disarm_session();
                         break 'attempts Ok(());
                     }
                 Ok(Err(e)) => e.to_string(),
@@ -840,6 +872,8 @@ mod retime_ui_tests;
 mod layer_ui_tests;
 #[cfg(test)]
 mod video_import_tests;
+#[cfg(test)]
+mod sequence_import_tests;
 #[cfg(test)]
 mod parenting_ui_tests;
 #[cfg(test)]

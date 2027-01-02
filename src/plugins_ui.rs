@@ -5,6 +5,7 @@
 //! dialog opened and runs the plug-in again, so OK records exactly one undo step named after
 //! the plug-in, and Cancel leaves nothing behind.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::platform;
@@ -121,11 +122,11 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui, cmds: &[CommandSpec], item: impl F
         ui.set_min_width(220.0);
         let list: Vec<Arc<Plugin>> = app.s.plugins.list().filter(|p| is_command(p)).cloned().collect();
         if list.is_empty() {
-            ui.label(text(Type::Caption, tr!("No plug-ins installed yet")));
+            ui.caption(text(Type::Caption, tr!("No plug-ins installed yet")));
         }
         for p in list {
             let why = blocked(&app.s, &p);
-            let r = ui.add_enabled(why.is_none(), egui::Button::new(label(&p)));
+            let r = ui.add_enabled(why.is_none(), crate::interface::Action::new(label(&p)));
             let r = if p.manifest().description.is_empty() { r } else { r.on_hover_text(&p.manifest().description) };
             let r = match why {
                 Some(w) => r.on_disabled_hover_text(w),
@@ -137,7 +138,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui, cmds: &[CommandSpec], item: impl F
             }
         }
     });
-    ui.separator();
+    ui.rule();
     for spec in cmds.iter().filter(|c| c.menu == "Commands") {
         item(app, ui, spec);
     }
@@ -176,9 +177,9 @@ pub(crate) fn control(ui: &mut egui::Ui, name: &str, kind: &ParamKind, v: &mut V
         ParamKind::Choice { options, .. } => {
             let mut cur = v.as_str().unwrap_or("").to_string();
             let mut changed = false;
-            egui::ComboBox::from_id_salt(ui.next_auto_id()).selected_text(text(Type::Body, cur.clone())).show_ui(ui, |ui| {
+            crate::interface::Picker::new(ui.next_auto_id()).selected_text(text(Type::Body, cur.clone())).show_ui(ui, |ui| {
                 for o in options {
-                    changed |= ui.selectable_value(&mut cur, o.clone(), text(Type::Body, o.clone())).changed();
+                    changed |= ui.choose(&mut cur, o.clone(), text(Type::Body, o.clone())).changed();
                 }
             })
             .response
@@ -190,7 +191,7 @@ pub(crate) fn control(ui: &mut egui::Ui, name: &str, kind: &ParamKind, v: &mut V
             let mut c = hex_rgb(v.as_str().unwrap_or("#000000"));
             let changed = crate::colour::button(ui, &mut c).named(name).changed();
             let h = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-            ui.label(text(Type::Data, h.clone()));
+            ui.caption(text(Type::Data, h.clone()));
             *v = json!(h);
             changed
         }
@@ -213,14 +214,14 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
     let area = egui::Modal::default_area(id).anchor(egui::Align2::RIGHT_TOP, [-10.0, 96.0]);
     egui::Modal::new(id).area(area).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
         ui.set_width(340.0);
-        ui.label(text(Type::Title, m.name.clone()));
+        ui.caption(text(Type::Title, m.name.clone()));
         let by = [m.author.as_str(), m.version.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         if !by.is_empty() {
-            ui.label(text(Type::Caption, tr!("Plug-in · {by}", by = by)));
+            ui.caption(text(Type::Caption, tr!("Plug-in · {by}", by = by)));
         }
         if !m.description.is_empty() {
             ui.add_space(2.0);
-            ui.label(text(Type::Label, m.description.clone()));
+            ui.caption(text(Type::Label, m.description.clone()));
         }
         ui.add_space(8.0);
         for (key, spec) in &m.params {
@@ -233,24 +234,28 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
         }
         if let Some(e) = &d.error {
             ui.add_space(4.0);
-            ui.label(text(Type::Caption, e.clone()).color(T.error));
+            crate::interface::error_notice(ui, e.clone(), true);
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, TARGET + 4.0))).clicked() {
                 cancel = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let run = egui::Button::new(text(Type::Body, tr!("OK")).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
+                let run = crate::interface::Action::new(text(Type::Body, tr!("OK")).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
                 if ui.add(run).clicked() {
                     ok = true;
                 }
             });
         });
         ui.add_space(2.0);
-        ui.label(text(Type::Caption, tr!("Enter applies · Esc cancels · one undo step")));
+        ui.caption(text(Type::Caption, tr!("Enter applies · Esc cancels · one undo step")));
     });
-    let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)));
+    let (esc, enter) = if crate::interface::any_popup_open(ctx) {
+        (false, false)
+    } else {
+        ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)))
+    };
     cancel |= esc;
     ok |= enter && !cancel;
     if changed {
@@ -291,31 +296,31 @@ fn manager(app: &mut App, ctx: &egui::Context) {
     let shown = crate::windows::new(ctx, title).id(egui::Id::unique("plugins_window")).open(&mut open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
         let list: Vec<Arc<Plugin>> = app.s.plugins.list().cloned().collect();
         if list.is_empty() {
-            ui.label(text(Type::Label, tr!("No plug-ins installed yet. Plug-ins are WebAssembly (.wasm) files that add commands (generators, selection effects), export formats and eases.")));
+            ui.caption(text(Type::Label, tr!("No plug-ins installed yet. Plug-ins are WebAssembly (.wasm) files that add commands (generators, selection effects), export formats and eases.")));
         }
         for p in &list {
             let m = p.manifest();
             ui.horizontal(|ui| {
-                ui.label(text(Type::Body, m.name.clone()).strong());
+                ui.caption(text(Type::Body, m.name.clone()).strong());
                 if !m.version.is_empty() {
-                    ui.label(text(Type::Data, m.version.clone()));
+                    ui.caption(text(Type::Data, m.version.clone()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr!("Remove…")).clicked() {
+                    if ui.action(tr!("Remove…")).clicked() {
                         action = Some(("plugin.remove", p.id().to_string()));
                     }
                     match m.kind {
                         anicraft_engine::plugins::Kind::Exporter => {
-                            if ui.button(tr!("Export…")).on_hover_text(tr!("Export the movie in this format")).clicked() {
+                            if ui.action(tr!("Export…")).on_hover_text(tr!("Export the movie in this format")).clicked() {
                                 action = Some(("export", p.id().to_string()));
                             }
                         }
                         anicraft_engine::plugins::Kind::Ease => {
-                            ui.label(text(Type::Caption, trn!("{n} ease, in the ease menus", "{n} eases, in the ease menus", p.eases().len())));
+                            ui.caption(text(Type::Caption, trn!("{n} ease, in the ease menus", "{n} eases, in the ease menus", p.eases().len())));
                         }
                         _ => {
                             let why = blocked(&app.s, p);
-                            let r = ui.add_enabled(why.is_none(), egui::Button::new(if m.params.is_empty() { tr!("Run") } else { tr!("Run…") }));
+                            let r = ui.add_enabled(why.is_none(), crate::interface::Action::new(if m.params.is_empty() { tr!("Run") } else { tr!("Run…") }));
                             if let Some(w) = why {
                                 r.on_disabled_hover_text(w);
                             } else if r.clicked() {
@@ -326,37 +331,37 @@ fn manager(app: &mut App, ctx: &egui::Context) {
                 });
             });
             if !m.description.is_empty() {
-                ui.label(text(Type::Label, m.description.clone()));
+                ui.caption(text(Type::Label, m.description.clone()));
             }
             let kb = Plugin::size(p).div_ceil(1024);
             // i18n-exempt: an id and a size (data)
             let line = if m.author.is_empty() { format!("{} · {kb} KB", m.id) } else { tr!("by {author} · {id} · {size} KB", author = m.author, id = m.id, size = kb) };
-            ui.label(text(Type::Caption, line));
+            ui.caption(text(Type::Caption, line));
             if let Some(src) = p.source() {
-                ui.label(text(Type::Path, src.display().to_string()).color(T.text_faint));
+                ui.selectable_caption(Type::Path, src.display().to_string(), crate::interface::TextTone::Faint);
             }
-            ui.separator();
+            ui.rule();
         }
         ui.add_space(4.0);
         let folder = app.s.plugins.folder().map(|f| f.to_path_buf());
         form_row(ui, 96.0, tr!("Folder"), |ui| {
-            ui.label(text(Type::Path, folder.as_ref().map_or_else(|| tr!("none").to_string(), |f| f.display().to_string())));
+            ui.selectable_caption(Type::Path, folder.as_ref().map_or_else(|| tr!("none").to_string(), |f| f.display().to_string()), crate::interface::TextTone::Normal);
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(tr!("Install Plug-in…")).clicked() {
+            if ui.action(tr!("Install Plug-in…")).clicked() {
                 action = Some(("plugin.install", String::new()));
             }
-            if ui.add_enabled(folder.is_some(), egui::Button::new(tr!("Reload"))).clicked() {
+            if ui.add_enabled(folder.is_some(), crate::interface::Action::new(tr!("Reload"))).clicked() {
                 action = Some(("plugin.reload", String::new()));
             }
             if let Some(f) = &folder
-                && ui.add_enabled(f.exists(), egui::Button::new(tr!("Show Folder"))).clicked()
+                && ui.add_enabled(f.exists(), crate::interface::Action::new(tr!("Show Folder"))).clicked()
             {
                 action = Some(("show", f.display().to_string()));
             }
         });
-        ui.label(text(Type::Caption, tr!("Plug-ins run sandboxed: they can change the open document through AniCraft's commands, never your files. An export format only reads the frames; AniCraft writes its file.")));
+        ui.caption(text(Type::Caption, tr!("Plug-ins run sandboxed: they can change the open document through AniCraft's commands, never your files. An export format only reads the frames; AniCraft writes its file.")));
     });
     a11y::name_title_bar(&shown, title);
     app.show_plugins = open;

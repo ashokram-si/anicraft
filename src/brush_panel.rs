@@ -10,6 +10,7 @@
 //! pressure curve (an editor with Linear, Soft and Firm), Velocity, tapers, dab spacing and the
 //! ragged edge.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::{App, Tool};
 use crate::theme::{T, Type, text};
@@ -38,6 +39,10 @@ pub struct BrushLibraryView {
     pub save_name: String,
     /// A brush of yours being renamed: its name, and the new one as typed.
     pub renaming: Option<(String, String)>,
+    /// The inline rename field showed last frame (a rename that appears takes the keyboard).
+    rename_visible: bool,
+    /// The inline rename field has yet to take the keyboard.
+    focus_rename: bool,
     previews: HashMap<u64, egui::TextureHandle>,
 }
 
@@ -134,16 +139,17 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
     let tool = target(app);
     let as_stroke = tool == Tool::PaintBrush;
     let for_tool = if as_stroke { tr!("Click a brush to draw with it in the Paint Brush.") } else { tr!("Click a brush to paint with it in the Brush.") };
-    ui.label(text(Type::Caption, for_tool));
+    ui.caption(text(Type::Caption, for_tool));
     ui.add_space(4.0);
     let current = current_name(app, tool);
     let items = all(app);
     let mut picked: Option<BrushPreset> = None;
     let mut action: Option<(&'static str, serde_json::Value)> = None;
+    let mut rename_visible = false;
     egui::ScrollArea::vertical().id_salt("brush_library_list").max_height(560.0).auto_shrink([false, true]).show(ui, |ui| {
         let header = |ui: &mut egui::Ui, s: &str| {
             ui.add_space(2.0);
-            ui.label(text(Type::Heading, s));
+            ui.caption(text(Type::Heading, s));
         };
         header(ui, tr!("Built-in"));
         let mut yours_shown = false;
@@ -156,11 +162,20 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
                 && let Some((old, new)) = app.brush_lib.renaming.as_mut()
                 && old == &p.name
             {
-                // Renaming inline: Enter keeps it, Esc or a click elsewhere leaves it.
-                let r = ui.add(egui::TextEdit::singleline(new).desired_width(ui.available_width())).named(tr!("Brush name"));
-                r.request_focus();
-                if r.lost_focus() {
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                // Renaming inline: Enter keeps it, Esc or a click elsewhere leaves it. The field
+                // takes the keyboard once when it appears; asking every frame would take it back
+                // from the Escape, Enter or click that ends the rename.
+                app.brush_lib.focus_rename |= !app.brush_lib.rename_visible;
+                rename_visible = true;
+                let r = ui.add(
+                    crate::interface::Input::new(new)
+                        .desired_width(ui.available_width())
+                        .name(tr!("Brush name"))
+                        .focus_once(app.brush_lib.focus_rename),
+                );
+                app.brush_lib.focus_rename &= !crate::interface::holds_focus(&r);
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) || crate::interface::edit_ended(&r) {
+                    if crate::interface::entered(&r) {
                         action = Some(("brush.preset_rename", json!({"name": old, "to": new})));
                     }
                     app.brush_lib.renaming = None;
@@ -195,16 +210,16 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
             let name = p.name.clone();
             let mine = key.is_none();
             resp.context_menu(|ui| {
-                if ui.button(tr!("Use")).clicked() {
+                if ui.action(tr!("Use")).clicked() {
                     picked = Some(p.clone());
                     ui.close();
                 }
                 if mine {
-                    if ui.button(tr!("Rename…")).clicked() {
+                    if ui.action(tr!("Rename…")).clicked() {
                         app.brush_lib.renaming = Some((name.clone(), name.clone()));
                         ui.close();
                     }
-                    if ui.button(tr!("Delete…")).clicked() {
+                    if ui.action(tr!("Delete…")).clicked() {
                         action = Some(("brush.preset_delete", json!({"name": name})));
                         ui.close();
                     }
@@ -214,26 +229,32 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
         }
         if !yours_shown {
             header(ui, tr!("Your brushes"));
-            ui.label(text(Type::Caption, tr!("None yet. Set up a brush in Properties, then save it below.")));
+            ui.caption(text(Type::Caption, tr!("None yet. Set up a brush in Properties, then save it below.")));
         }
     });
+    app.brush_lib.rename_visible = rename_visible && app.brush_lib.renaming.is_some();
     if let Some(p) = picked {
         choose(app, &p);
     }
-    ui.separator();
+    ui.rule();
     // Save the brush in hand under a name.
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut app.brush_lib.save_name).desired_width((ui.available_width() - 110.0).max(80.0)).hint_text(tr!("Name"))).named(tr!("Name for the brush"));
-        if std::mem::take(&mut app.brush_lib.focus_save) {
-            if app.brush_lib.save_name.is_empty() {
-                r.request_focus();
-            } else {
-                crate::theme::focus_selected(ui, &r, &app.brush_lib.save_name);
-            }
-        }
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        // Save… focuses the name: empty, or a brush's own name selected so typing replaces it.
+        let field = crate::interface::Input::new(&mut app.brush_lib.save_name)
+            .desired_width((ui.available_width() - 110.0).max(80.0))
+            .hint_text(tr!("Name"))
+            .name(tr!("Name for the brush"));
+        let r = ui.add(field.focus_selected_once(app.brush_lib.focus_save));
+        app.brush_lib.focus_save &= !crate::interface::holds_focus(&r);
+        let enter = crate::interface::entered(&r);
         let name = app.brush_lib.save_name.trim().to_string();
-        if (ui.add_enabled(!name.is_empty(), egui::Button::new(tr!("Save Brush"))).on_hover_text(tr!("Saves the brush in hand as one of yours (one with that name is replaced)")).clicked() || enter) && !name.is_empty() {
+        if (ui
+            .add_enabled(!name.is_empty(), crate::interface::Action::new(tr!("Save Brush")))
+            .on_hover_text(tr!("Saves the brush in hand as one of yours (one with that name is replaced)"))
+            .clicked()
+            || enter)
+            && !name.is_empty()
+        {
             let o = if tool == Tool::PaintBrush { app.paint_brush } else { app.brush };
             let mut params = o.preset(&name).params();
             params["name"] = json!(name);
@@ -241,11 +262,11 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     ui.horizontal(|ui| {
-        if ui.button(tr!("Import…")).on_hover_text(tr!("Adds the brushes in a brush set file to yours")).clicked() {
+        if ui.action(tr!("Import…")).on_hover_text(tr!("Adds the brushes in a brush set file to yours")).clicked() {
             app.invoke("brush.preset_import");
         }
         let any = !app.s.brushes.is_empty();
-        if ui.add_enabled(any, egui::Button::new(tr!("Export…"))).on_hover_text(tr!("Writes your brushes to a brush set file, to use on another computer")).clicked() {
+        if ui.add_enabled(any, crate::interface::Action::new(tr!("Export…"))).on_hover_text(tr!("Writes your brushes to a brush set file, to use on another computer")).clicked() {
             app.invoke("brush.preset_export");
         }
     });
@@ -279,13 +300,13 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, row: impl Fn(&mut egui::Ui, &str,
     let mut save = false;
     row_prose(ui, tr!("Brush"), &mut |ui| {
         let shown = current_shown.clone().unwrap_or_else(|| tr!("Custom").to_string());
-        egui::ComboBox::from_id_salt(("brush_preset", slot(tool)))
+        crate::interface::Picker::new(("brush_preset", slot(tool)))
             .width(130.0)
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for (s, p, key) in &items {
                     let on = current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&p.name));
-                    let r = ui.selectable_label(on, s.as_str());
+                    let r = ui.choice(on, s.as_str());
                     let r = match key {
                         Some(k) => r.on_hover_text(crate::i18n::t(builtin_hint(k))),
                         None => r,
@@ -297,10 +318,10 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, row: impl Fn(&mut egui::Ui, &str,
             })
             .response
             .set_name(tr!("Brush preset"));
-        if ui.button(tr!("Library…")).on_hover_text(tr!("Window › Brush Library: every brush with a preview, and your own")).clicked() {
+        if ui.action(tr!("Library…")).on_hover_text(tr!("Window › Brush Library: every brush with a preview, and your own")).clicked() {
             library = true;
         }
-        if ui.button(tr!("Save…")).named(tr!("Save brush as preset")).on_hover_text(tr!("Save these settings as one of your brushes")).clicked() {
+        if ui.action(tr!("Save…")).named(tr!("Save brush as preset")).on_hover_text(tr!("Save these settings as one of your brushes")).clicked() {
             save = true;
         }
     });
@@ -352,7 +373,7 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, row: impl Fn(&mut egui::Ui, &str,
                         "firm" => tr!("It takes a firm press to paint wide"),
                         _ => tr!("Pressure as the pen measures it"),
                     };
-                    if ui.selectable_label(on, crate::i18n::t(label)).on_hover_text(hint).clicked()
+                    if ui.choice(on, crate::i18n::t(label)).on_hover_text(hint).clicked()
                         && let Some(c) = PressureCurve::preset(key)
                     {
                         o.curve = c;
@@ -375,8 +396,8 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, row: impl Fn(&mut egui::Ui, &str,
         });
     }
     row(ui, tr!("Taper"), &mut |ui| {
-        ui.add(egui::DragValue::new(&mut o.taper_start).suffix(" %").speed(0.5).range(0.0..=50.0).max_decimals(0)).named(tr!("Taper at the start")).on_hover_text(tr!("How much of the stroke swells from a point at its start"));
-        ui.add(egui::DragValue::new(&mut o.taper_end).suffix(" %").speed(0.5).range(0.0..=50.0).max_decimals(0)).named(tr!("Taper at the end")).on_hover_text(tr!("How much of the stroke thins to a point at its end"));
+        ui.add(crate::interface::Number::new(&mut o.taper_start).suffix(" %").speed(0.5).range(0.0..=50.0).max_decimals(0).name(tr!("Taper at the start"))).on_hover_text(tr!("How much of the stroke swells from a point at its start"));
+        ui.add(crate::interface::Number::new(&mut o.taper_end).suffix(" %").speed(0.5).range(0.0..=50.0).max_decimals(0).name(tr!("Taper at the end"))).on_hover_text(tr!("How much of the stroke thins to a point at its end"));
     });
     if !as_stroke {
         row(ui, tr!("Spacing"), &mut |ui| {
@@ -386,19 +407,19 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, row: impl Fn(&mut egui::Ui, &str,
             }
             // A field of its own while off, so its range never turns a continuous stroke into dabs.
             let mut gap = if dabs { o.spacing } else { 150.0 };
-            if ui.add_enabled(dabs, egui::DragValue::new(&mut gap).suffix(" %").speed(1.0).range(5.0..=1000.0).max_decimals(0)).named(tr!("Dab spacing")).on_hover_text(tr!("The distance between dabs, as a part of the size")).changed() && dabs {
+            if ui.add_enabled(dabs, crate::interface::Number::new(&mut gap).suffix(" %").speed(1.0).range(5.0..=1000.0).max_decimals(0).name(tr!("Dab spacing"))).on_hover_text(tr!("The distance between dabs, as a part of the size")).changed() && dabs {
                 o.spacing = gap;
             }
         });
         row(ui, tr!("Rough edge"), &mut |ui| {
-            ui.add(egui::DragValue::new(&mut o.jitter).suffix(" %").speed(0.5).range(0.0..=50.0).max_decimals(0)).named(tr!("Rough edge")).on_hover_text(tr!("Wears the edge in by up to this part of the size, like chalk. The same every time"));
+            ui.add(crate::interface::Number::new(&mut o.jitter).suffix(" %").speed(0.5).range(0.0..=50.0).max_decimals(0).name(tr!("Rough edge"))).on_hover_text(tr!("Wears the edge in by up to this part of the size, like chalk. The same every time"));
         });
         // Textured brushes (ADR 0093): still vector paint.
         row(ui, tr!("Texture"), &mut |ui| {
-            ui.add(egui::DragValue::new(&mut o.texture).suffix(" %").speed(0.5).range(0.0..=100.0).max_decimals(0)).named(tr!("Texture")).on_hover_text(tr!("A paper grain shows through the paint, like charcoal on rough paper. The grain stays put on the stage, so strokes over each other share it"));
+            ui.add(crate::interface::Number::new(&mut o.texture).suffix(" %").speed(0.5).range(0.0..=100.0).max_decimals(0).name(tr!("Texture"))).on_hover_text(tr!("A paper grain shows through the paint, like charcoal on rough paper. The grain stays put on the stage, so strokes over each other share it"));
         });
         row(ui, tr!("Scatter"), &mut |ui| {
-            ui.add(egui::DragValue::new(&mut o.scatter).suffix(" %").speed(1.0).range(0.0..=200.0).max_decimals(0)).named(tr!("Scatter")).on_hover_text(tr!("Throws dabs either side of the stroke, up to this part of the size away, and varies their size: spatter and stipple"));
+            ui.add(crate::interface::Number::new(&mut o.scatter).suffix(" %").speed(1.0).range(0.0..=200.0).max_decimals(0).name(tr!("Scatter"))).on_hover_text(tr!("Throws dabs either side of the stroke, up to this part of the size away, and varies their size: spatter and stipple"));
         });
     }
 }
@@ -567,6 +588,35 @@ mod tests {
         settle(&ctx, &mut app);
         let stroke_saved = app.s.brushes.find("Fine Stroke").expect("saved Paint Brush preset");
         assert!(app.paint_brush.matches(&stroke_saved), "saved preset matches Paint Brush settings");
+    }
+
+    /// Rename takes focus once. Escape keeps the name. Enter saves it once. Both keys close the field.
+    #[test]
+    fn inline_preset_name_cancels_or_commits_once() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.tool = Tool::Brush;
+        let mut params = app.brush.preset("River").params();
+        params["name"] = serde_json::json!("River");
+        assert!(app.run("brush.preset_save", params).is_some());
+        app.brush_lib.open = true;
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        for (end, name) in [(Key::Escape, "Drift"), (Key::Enter, "Lake")] {
+            app.brush_lib.renaming = Some(("River".into(), "River".into()));
+            let tree = settle(&ctx, &mut app);
+            assert_eq!(Some(tree.focus), find(&tree, Role::TextInput, "Brush name"), "the rename field has the keyboard");
+            run_frame(&ctx, &mut app, vec![key(Key::A, Modifiers::CTRL | Modifiers::COMMAND)]);
+            run_frame(&ctx, &mut app, vec![Event::Text(name.into())]);
+            assert_eq!(app.brush_lib.renaming.as_ref().map(|(_, typed)| typed.as_str()), Some(name), "typing replaces the offered name");
+            run_frame(&ctx, &mut app, vec![key(end, Modifiers::NONE)]);
+            let tree = settle(&ctx, &mut app);
+            assert!(app.brush_lib.renaming.is_none(), "{end:?} ends the rename");
+            assert!(find(&tree, Role::TextInput, "Brush name").is_none(), "{end:?} closes the field");
+            assert_eq!(app.s.brushes.find("River").is_some(), end == Key::Escape);
+            assert_eq!(app.s.brushes.find(name).is_some(), end == Key::Enter);
+            assert_eq!(app.s.brushes.user().len(), 1, "one preset of yours either way");
+        }
     }
 
     /// Clicking Properties' Save… while an inline rename is active in Brush Library ends the

@@ -66,6 +66,7 @@ pub use actions::{Action, ButtonEvent, EventHandler, FrameScript, Language, Plug
 use anicraft_geom::{Affine, FillRule, Path, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Straight-alpha sRGB colour, components in `0..=1`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1982,7 +1983,7 @@ fn clamp_frames(l: &mut Layer) {
 }
 
 /// A scene: one part of the movie with its own main timeline. Scenes play in order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scene {
     pub name: String,
     #[serde(default)]
@@ -1991,11 +1992,29 @@ pub struct Scene {
     /// scene too; they show on the stage only, never in a picture or an export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// Which scene this is, for as long as the process runs. Editing its layers keeps it, and
+    /// undo never hands it out again, so a scene made after an undo is not taken for the old
+    /// one. Not saved: a loaded scene gets a new one. Not part of equality.
+    #[serde(skip, default = "next_scene_uid")]
+    pub uid: u64,
+}
+
+impl PartialEq for Scene {
+    fn eq(&self, o: &Scene) -> bool {
+        self.name == o.name && self.timeline == o.timeline && self.guides == o.guides
+    }
+}
+
+static SCENE_UIDS: AtomicU64 = AtomicU64::new(1);
+
+/// A scene identity that no scene has had before in this process.
+pub fn next_scene_uid() -> u64 {
+    SCENE_UIDS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Scene {
     pub fn new(name: impl Into<String>) -> Scene {
-        Scene { name: name.into(), timeline: Timeline::default(), guides: Vec::new() }
+        Scene { name: name.into(), timeline: Timeline::default(), guides: Vec::new(), uid: next_scene_uid() }
     }
 }
 
@@ -2091,7 +2110,7 @@ impl From<DocumentFile> for Document {
     fn from(f: DocumentFile) -> Document {
         let mut scenes = f.scenes;
         if let Some(tl) = f.timeline {
-            scenes.insert(0, Arc::new(Scene { name: "Scene 1".into(), timeline: tl, guides: Vec::new() }));
+            scenes.insert(0, Arc::new(Scene { name: "Scene 1".into(), timeline: tl, guides: Vec::new(), uid: next_scene_uid() }));
         }
         Document { stage: f.stage, scenes, library: f.library, bitmaps: f.bitmaps, sounds: f.sounds, library_tree: f.library_tree, document_class: f.document_class, publish: f.publish, aids: f.aids, swatches: f.swatches, eases: f.eases, data: f.data, next_id: f.next_id }
     }

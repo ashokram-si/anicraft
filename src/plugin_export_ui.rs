@@ -6,12 +6,14 @@
 //! there are no threads, in the frame), so the editor keeps working while it runs. Replacing a
 //! file that is already there asks first, in the window (ADR 0004).
 
-use crate::a11y::Named;
+use crate::interface::EditorUi as _;
 use crate::app::App;
-use crate::theme::{self, FORM_LABEL_DOCK, T, TARGET, Type, form_row, text};
+use crate::theme::{FORM_LABEL_DOCK, T, TARGET, Type, form_row, text};
 use anicraft_engine::plugin_export::{self, Job};
 use anicraft_engine::plugins::Plugin;
 use anicraft_engine::publish::Control;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::display::Progress;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -53,11 +55,11 @@ pub fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     if list.is_empty() {
         return;
     }
-    ui.separator();
+    ui.rule();
     for p in list {
         let (name, ext) = format_of(&p);
         // The plug-in's format name is its own text, shown as written.
-        let r = ui.button(format!("{name}…"));
+        let r = ui.action(format!("{name}…"));
         let tip = if p.manifest().description.is_empty() { tr!("Plug-in · .{ext}", ext = ext) } else { tr!("{description} (plug-in · .{ext})", description = p.manifest().description, ext = ext) };
         if r.on_hover_text(tip).clicked() {
             ui.close();
@@ -189,85 +191,99 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let (mut go, mut replace, mut close) = (false, false, false);
     let running = e.running.is_some();
     let at = ctx.content_rect().center() - egui::vec2(200.0, 180.0);
-    let shown = crate::windows::new(ctx, title.clone()).id(egui::Id::unique("plugin_export")).open(&mut open).default_pos(at).default_width(400.0).resizable(false).collapsible(false).show(ctx, |ui| {
-        let m = p.manifest();
-        let by = [m.author.as_str(), m.version.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-        ui.label(text(Type::Caption, if by.is_empty() { tr!("Plug-in").to_string() } else { tr!("Plug-in · {by}", by = by) }));
-        if !m.description.is_empty() {
-            ui.label(text(Type::Label, m.description.clone()));
-        }
-        ui.add_space(8.0);
-        ui.add_enabled_ui(!running, |ui| {
-            for (key, spec) in &m.params {
-                let v = e.values.entry(key.clone()).or_insert(Value::Null);
-                form_row(ui, FORM_LABEL_DOCK + 40.0, &spec.label, |ui| {
-                    crate::plugins_ui::control(ui, &spec.label, &spec.kind, v);
+    let shown = crate::windows::new(ctx, title.clone())
+        .id(egui::Id::unique("plugin_export"))
+        .open(&mut open)
+        .default_pos(at)
+        .default_width(400.0)
+        .resizable(false)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            let m = p.manifest();
+            let by = [m.author.as_str(), m.version.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            ui.caption(text(Type::Caption, if by.is_empty() { tr!("Plug-in").to_string() } else { tr!("Plug-in · {by}", by = by) }));
+            if !m.description.is_empty() {
+                ui.caption(text(Type::Label, m.description.clone()));
+            }
+            ui.add_space(8.0);
+            ui.add_enabled_ui(!running, |ui| {
+                for (key, spec) in &m.params {
+                    let v = e.values.entry(key.clone()).or_insert(Value::Null);
+                    form_row(ui, FORM_LABEL_DOCK + 40.0, &spec.label, |ui| {
+                        crate::plugins_ui::control(ui, &spec.label, &spec.kind, v);
+                    });
+                }
+                form_row(ui, FORM_LABEL_DOCK + 40.0, tr!("Frames"), |ui| {
+                    let last = frames.saturating_sub(1);
+                    e.to = e.to.min(last);
+                    e.from = e.from.min(e.to);
+                    let (mut a, mut b) = (e.from + 1, e.to + 1);
+                    ui.add(crate::interface::Number::new(&mut a).range(1..=frames).name(tr!("First frame")));
+                    ui.caption(text(Type::Label, tr!("to")));
+                    ui.add(crate::interface::Number::new(&mut b).range(1..=frames).name(tr!("Last frame")));
+                    e.from = a.saturating_sub(1);
+                    e.to = b.saturating_sub(1).max(e.from);
+                    if ui.compact_action(tr!("All")).on_hover_text(tr!("Every frame of the movie")).clicked() {
+                        e.from = 0;
+                        e.to = last;
+                    }
                 });
-            }
-            form_row(ui, FORM_LABEL_DOCK + 40.0, tr!("Frames"), |ui| {
-                let (mut a, mut b) = (e.from + 1, e.to + 1);
-                ui.add(egui::DragValue::new(&mut a).range(1..=frames)).named(tr!("First frame"));
-                ui.label(text(Type::Label, tr!("to")));
-                ui.add(egui::DragValue::new(&mut b).range(1..=frames)).named(tr!("Last frame"));
-                e.from = a.saturating_sub(1);
-                e.to = b.saturating_sub(1).max(e.from);
-                if ui.small_button(tr!("All")).on_hover_text(tr!("Every frame of the movie")).clicked() {
-                    e.from = 0;
-                    e.to = frames - 1;
-                }
+                form_row(ui, FORM_LABEL_DOCK + 40.0, tr!("File"), |ui| {
+                    if ui.add(crate::interface::Input::new(&mut e.path).mono().desired_width(200.0).name(tr!("Export to"))).changed() {
+                        e.asking = false;
+                    }
+                    if !crate::platform::WEB && ui.action(tr!("Browse…")).clicked() {
+                        e.browse = e.answer.is_none();
+                    }
+                });
             });
-            form_row(ui, FORM_LABEL_DOCK + 40.0, tr!("File"), |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut e.path).font(theme::font(Type::Path)).desired_width(200.0)).named(tr!("Export to")).changed() {
-                    e.asking = false;
-                }
-                if !crate::platform::WEB && ui.button(tr!("Browse…")).clicked() {
-                    e.browse = e.answer.is_none();
-                }
-            });
-        });
-        if let Some(r) = &e.running {
-            ui.add_space(6.0);
-            let (done, total) = r.control.progress();
-            let frac = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-            ui.add(egui::ProgressBar::new(frac).desired_width(ui.available_width()).text(text(Type::DataSmall, tr!("Frame {done} of {total}", done = done, total = total))));
-        }
-        if e.asking {
-            ui.add_space(6.0);
-            ui.label(text(Type::Label, tr!("A file with this name is already there. Replace it? This can't be undone.")).color(T.danger));
-        }
-        if let Some(err) = &e.error {
-            ui.add_space(6.0);
-            ui.label(text(Type::Caption, err.clone()).color(T.error));
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if running {
-                let stopping = e.running.as_ref().is_some_and(|r| r.control.cancelled());
-                if ui.add_enabled(!stopping, egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, TARGET + 4.0))).on_hover_text(tr!("Stop the export; nothing is written")).clicked()
-                    && let Some(r) = &e.running
-                {
-                    r.control.cancel();
-                }
-                if stopping {
-                    ui.label(text(Type::Caption, tr!("Stopping…")));
-                }
-                return;
+            if let Some(r) = &e.running {
+                ui.add_space(6.0);
+                let (done, total) = r.control.progress();
+                frames_done(ui, &title, done, total);
             }
-            if ui.add(egui::Button::new(tr!("Close")).min_size(egui::vec2(96.0, TARGET + 4.0))).clicked() {
-                close = true;
+            if e.asking {
+                ui.add_space(6.0);
+                ui.caption(text(Type::Label, tr!("A file with this name is already there. Replace it? This can't be undone.")).color(T.danger));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (label, ask) = if e.asking { (tr!("Replace"), true) } else { (tr!("Export"), false) };
-                let b = egui::Button::new(text(Type::Body, label).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
-                if ui.add_enabled(!e.path.trim().is_empty(), b).clicked() {
-                    if ask { replace = true } else { go = true }
+            if let Some(err) = &e.error {
+                ui.add_space(6.0);
+                crate::interface::error_notice(ui, err.clone(), true);
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if running {
+                    let stopping = e.running.as_ref().is_some_and(|r| r.control.cancelled());
+                    if ui
+                        .add_enabled(!stopping, crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, TARGET + 4.0)))
+                        .on_hover_text(tr!("Stop the export; nothing is written"))
+                        .clicked()
+                        && let Some(r) = &e.running
+                    {
+                        r.control.cancel();
+                    }
+                    if stopping {
+                        ui.caption(text(Type::Caption, tr!("Stopping…")));
+                    }
+                    return;
                 }
+                if ui.add(crate::interface::Action::new(tr!("Close")).min_size(egui::vec2(96.0, TARGET + 4.0))).clicked() {
+                    close = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (label, ask) = if e.asking { (tr!("Replace"), true) } else { (tr!("Export"), false) };
+                    let b =
+                        crate::interface::Action::new(text(Type::Body, label).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
+                    if ui.add_enabled(!e.path.trim().is_empty(), b).clicked() {
+                        if ask { replace = true } else { go = true }
+                    }
+                });
             });
         });
-    });
     crate::a11y::name_title_bar(&shown, &title);
-    if !running {
-        let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Escape), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
+    if !running && !crate::interface::any_popup_open(ctx) {
+        let (esc, enter) =
+            ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Escape), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
         close |= esc;
         if enter && !close {
             if e.asking { replace = true } else { go = true }
@@ -287,6 +303,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if go || replace {
         start(app, replace);
     }
+}
+
+/// The export's frames: the count stays readable as text beside a Craft bar named for the window.
+/// Before the exporter has a count the bar reports busy rather than announcing zero percent.
+fn frames_done(ui: &mut egui::Ui, name: &str, done: u64, total: u64) {
+    ui.horizontal(|ui| {
+        ui.caption(text(Type::DataSmall, tr!("Frame {done} of {total}", done = done, total = total)));
+        let bar = if total > 0 { Progress::new(done as f32 / total as f32) } else { Progress::indeterminate() };
+        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), TARGET));
+        bar.label(name.to_owned()).show_at(ui, rect);
+    });
 }
 
 #[cfg(test)]
@@ -324,6 +351,39 @@ mod tests {
 
     fn key(k: egui::Key) -> egui::Event {
         egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn the_export_reads_its_frames_beside_a_bar_named_for_the_window() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::interface::install(&ctx);
+        crate::theme::apply(&ctx);
+        for (done, total) in [(0, 0), (3, 8)] {
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(Default::default(), |ui| frames_done(ui, "Export Dump", done, total));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("export progress accessibility");
+            let count = format!("Frame {done} of {total}");
+            let count = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.value() == Some(count.as_str()) || n.label() == Some(count.as_str()))
+                .expect("the frame count reads as text")
+                .1
+                .bounds()
+                .unwrap();
+            let mark = &tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::accesskit::Role::ProgressIndicator && n.label() == Some("Export Dump"))
+                .expect("the bar is named for the window")
+                .1;
+            let bar = mark.bounds().unwrap();
+            assert!(bar.x0 >= count.x1 && bar.width() > 0.0);
+            assert_eq!(mark.numeric_value(), (total != 0).then_some(done as f64 / total as f64));
+            assert_eq!(mark.is_busy(), total == 0, "no frame count yet: busy instead of zero percent");
+        }
     }
 
     #[test]
@@ -389,6 +449,62 @@ mod tests {
         assert!(e.error.is_none() && e.running.is_none());
         assert!(app.status.as_ref().is_some_and(|s| s.text.contains("cancelled")));
         assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shrinking_movie_clamps_export_frame_range_before_drawing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app(&ctx);
+        let dir = temp("export-clamp");
+        install(&mut app, &dir, "dump.wasm", &exporter(false));
+        assert_eq!(app.s.doc.frame_count(), 48);
+        open(&mut app, EXPORTER);
+        assert_eq!(app.plugin_export.as_ref().map(|e| (e.from, e.to)), Some((0, 47)));
+
+        let draw_nodes = |app: &mut App| {
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                crate::interface::before_input(&ctx, 1.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    show(app, ui.ctx());
+                });
+                out.textures_delta.clear();
+                nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+            }
+            nodes
+        };
+        let numeric = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str| {
+            nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) && n.numeric_value().is_some())
+                .and_then(|(_, n)| n.numeric_value())
+                .unwrap_or_else(|| panic!("missing numeric {label:?}"))
+        };
+
+        // Shorten the 48-frame movie to 10 frames while the export window stays open.
+        app.run("timeline.remove_frame", json!({"frame": 10, "count": 38, "all_layers": true}));
+        assert_eq!(app.s.doc.frame_count(), 10);
+        let nodes = draw_nodes(&mut app);
+        assert_eq!(numeric(&nodes, "First frame"), 1.0);
+        assert_eq!(numeric(&nodes, "Last frame"), 10.0);
+        assert_eq!(app.plugin_export.as_ref().map(|e| (e.from, e.to)), Some((0, 9)));
+
+        // If `from` also exceeds the shortened length, both endpoints clamp while keeping `from <= to`.
+        if let Some(e) = app.plugin_export.as_mut() {
+            e.from = 25;
+            e.to = 40;
+        }
+        let nodes = draw_nodes(&mut app);
+        assert_eq!(numeric(&nodes, "First frame"), 10.0);
+        assert_eq!(numeric(&nodes, "Last frame"), 10.0);
+        assert_eq!(app.plugin_export.as_ref().map(|e| (e.from, e.to)), Some((9, 9)));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

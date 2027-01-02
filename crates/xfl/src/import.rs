@@ -1659,14 +1659,14 @@ fn import_from_with_budget<'a>(read: &'a Reader<'a>, fonts: Option<&'a Fonts>, b
         let name: String =
             tl.attr("name").filter(|n| !n.trim().is_empty()).map_or_else(|| format!("Scene {}", i + 1), |n| n.chars().take(256).collect());
         let timeline = b.timeline(tl, schema_timeline);
-        b.doc.scenes.push(Arc::new(Scene { name, timeline, guides: Vec::new() }));
+        b.doc.scenes.push(Arc::new(Scene { name, timeline, guides: Vec::new(), uid: anicraft_doc::next_scene_uid() }));
     }
     if !b.doc.library_tree.folders.is_empty() {
         b.report.keep("library folders");
     }
     if b.doc.scenes.is_empty() {
         let timeline = Timeline { layers: vec![Arc::new(Layer::new(LayerId(b.doc.alloc_id()), "Layer 1"))] };
-        b.doc.scenes.push(Arc::new(Scene { name: "Scene 1".into(), timeline, guides: Vec::new() }));
+        b.doc.scenes.push(Arc::new(Scene { name: "Scene 1".into(), timeline, guides: Vec::new(), uid: anicraft_doc::next_scene_uid() }));
     }
     Ok((b.doc, b.report))
 }

@@ -2,6 +2,7 @@
 //! curve fit and corner threshold; OK runs one `modify.trace_bitmap`, one undo step. What was
 //! entered last is offered again (view state).
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DIALOG, Type, form_row, text, with_type};
@@ -71,7 +72,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_min_width(340.0);
             form_row(ui, FORM_LABEL_DIALOG, tr!("Colour threshold"), |ui| {
-                let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.values.color_threshold).range(1..=500).speed(1.0)))
+                let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.values.color_threshold).live().range(1..=500).speed(1.0)))
                     .named(tr!("Colour threshold"))
                     .on_hover_text(tr!("Neighbouring pixels whose colours differ by less than this are one colour: higher makes fewer shapes"));
                 if d.focus {
@@ -83,7 +84,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 }
             });
             form_row(ui, FORM_LABEL_DIALOG, tr!("Minimum area"), |ui| {
-                let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.values.min_area).range(1..=1000).suffix(" px").speed(0.5)))
+                let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.values.min_area).live().range(1..=1000).suffix(" px").speed(0.5)))
                     .named(tr!("Minimum area"))
                     .on_hover_text(tr!("Areas of colour smaller than this many pixels join their neighbour"));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -91,12 +92,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 }
             });
             form_row(ui, FORM_LABEL_DIALOG, tr!("Curve fit"), |ui| {
-                egui::ComboBox::from_id_salt("trace_curve_fit")
+                crate::interface::Picker::new("trace_curve_fit")
                     .width(180.0)
                     .selected_text(fit_label(d.values.curve_fit))
                     .show_ui(ui, |ui| {
                         for c in CurveFit::ALL {
-                            ui.selectable_value(&mut d.values.curve_fit, c, fit_label(c));
+                            ui.choose(&mut d.values.curve_fit, c, fit_label(c));
                         }
                     })
                     .response
@@ -104,28 +105,28 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     .set_name(tr!("Curve fit"));
             });
             form_row(ui, FORM_LABEL_DIALOG, tr!("Corner threshold"), |ui| {
-                egui::ComboBox::from_id_salt("trace_corners")
+                crate::interface::Picker::new("trace_corners")
                     .width(180.0)
                     .selected_text(corner_label(d.values.corners))
                     .show_ui(ui, |ui| {
                         for c in Corners::ALL {
-                            ui.selectable_value(&mut d.values.corners, c, corner_label(c));
+                            ui.choose(&mut d.values.corners, c, corner_label(c));
                         }
                     })
                     .response
                     .on_hover_text(tr!("Whether sharp turns in the outlines stay corners or are smoothed"))
                     .set_name(tr!("Corner threshold"));
             });
-            ui.label(text(
+            ui.caption(text(
                 Type::Caption,
                 tr!("The selected bitmaps become filled shapes, one for each area of colour. Pixels under half opacity stay empty."),
             ));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button(tr!("OK")).clicked() {
+                if ui.action(tr!("OK")).clicked() {
                     submit = true;
                 }
-                if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if ui.action(tr!("Cancel")).clicked() || (!crate::interface::any_popup_open(ctx) && ui.input(|i| i.key_pressed(Key::Escape))) {
                     cancel = true;
                 }
             });

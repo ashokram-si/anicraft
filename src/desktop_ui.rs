@@ -5,6 +5,7 @@
 //! Where things are kept is `platform::placement`; the menu entry is written by the engine's
 //! `desktop.*` commands, so the CLI and MCP can do the same.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::theme::{T, Type, text};
 use serde_json::json;
@@ -122,16 +123,16 @@ pub fn offer(app: &mut App, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("desktop_offer")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -40.0]).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).fill(T.panel_alt).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
             ui.set_width(340.0);
-            ui.label(text(Type::Label, tr!("Add AniCraft to your applications menu?")).strong());
+            ui.caption(text(Type::Label, tr!("Add AniCraft to your applications menu?")).strong());
             ui.add_space(4.0);
-            ui.add(egui::Label::new(text(Type::Caption, tr!("Start it from the menu like any app, and open .anicraft, .fla and .xfl files by double-clicking them. Only your own data folder changes; Preferences › About removes it again."))).wrap());
+            crate::interface::caption(ui, (text(Type::Caption, tr!("Start it from the menu like any app, and open .anicraft, .fla and .xfl files by double-clicking them. Only your own data folder changes; Preferences › About removes it again."))).into(), egui::TextWrapMode::Wrap);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let add = egui::Button::new(text(Type::Body, tr!("Add to Menu")).color(T.on_fill).strong()).fill(T.accent).min_size(egui::vec2(110.0, crate::theme::TARGET));
+                let add = crate::interface::Action::new(text(Type::Body, tr!("Add to Menu")).color(T.on_fill).strong()).fill(T.accent).min_size(egui::vec2(110.0, crate::theme::TARGET));
                 if ui.add(add).clicked() {
                     act = Some(true);
                 }
-                if ui.add(egui::Button::new(text(Type::Body, tr!("Not Now"))).min_size(egui::vec2(90.0, crate::theme::TARGET))).clicked() {
+                if ui.add(crate::interface::Action::new(text(Type::Body, tr!("Not Now"))).min_size(egui::vec2(90.0, crate::theme::TARGET))).clicked() {
                     act = Some(false);
                 }
             });
@@ -160,12 +161,12 @@ pub enum Act {
 /// Preferences › About: this copy's version and mode, every folder it keeps things in, and on
 /// an AppImage the applications menu entry.
 pub fn about(app: &App, ui: &mut egui::Ui, label_w: f32) -> Option<Act> {
-    use crate::theme::{form_note, form_row};
+    use crate::theme::{form_row, selectable_note};
     let mut act = None;
     let place = crate::platform::placement();
     form_row(ui, label_w, tr!("Version"), |ui| {
-        ui.label(text(Type::Data, env!("ANICRAFT_BUILT_VERSION")));
-        ui.label(text(Type::Caption, crate::platform::OS.name()));
+        ui.selectable_caption(Type::Data, env!("ANICRAFT_BUILT_VERSION"), crate::interface::TextTone::Normal);
+        ui.selectable_caption(Type::Caption, crate::platform::OS.name(), crate::interface::TextTone::Faint);
     });
     form_row(ui, label_w, tr!("This copy"), |ui| {
         let mode = if crate::platform::WEB {
@@ -177,19 +178,19 @@ pub fn about(app: &App, ui: &mut egui::Ui, label_w: f32) -> Option<Act> {
         } else {
             tr!("Installed: settings are kept in your user folder")
         };
-        ui.label(text(Type::Body, mode));
+        ui.caption(text(Type::Body, mode));
     });
     if let Some((dir, why)) = &place.unwritable {
-        form_note(ui, label_w, text(Type::Caption, tr!("This copy is portable, but {path} can't be written ({error}), so your user folder is used instead.", path = dir.display(), error = why)).color(T.error));
+        selectable_note(ui, label_w, Type::Caption, tr!("This copy is portable, but {path} can't be written ({error}), so your user folder is used instead.", path = dir.display(), error = why), crate::interface::TextTone::Error);
     }
     for (name, dir) in crate::platform::places() {
         let Some(dir) = dir else { continue };
         form_row(ui, label_w, crate::i18n::t(name), |ui| {
             let there = dir.exists();
-            if ui.add_enabled(there, egui::Button::new(text(Type::Body, tr!("Open")))).on_disabled_hover_text(tr!("Not made yet")).clicked() {
+            if ui.add_enabled(there, crate::interface::Action::new(text(Type::Body, tr!("Open")))).on_disabled_hover_text(tr!("Not made yet")).clicked() {
                 act = Some(Act::Open(dir.clone()));
             }
-            ui.add(egui::Label::new(text(Type::Path, dir.display().to_string()).color(if there { T.text } else { T.text_faint })).wrap());
+            crate::interface::selectable_caption(ui, Type::Path, dir.display().to_string(), if there { crate::interface::TextTone::Normal } else { crate::interface::TextTone::Faint }, egui::TextWrapMode::Wrap);
         });
     }
     if let Some(d) = &app.desktop {
@@ -202,18 +203,18 @@ pub fn about(app: &App, ui: &mut egui::Ui, label_w: f32) -> Option<Act> {
                     Entry::Other(other, _) => (tr!("The menu starts another AppImage: {path}", path = other.display()), Some((tr!("Use This Copy"), Act::Add))),
                     Entry::Foreign => (tr!("A menu entry of AniCraft's name that AniCraft didn't add is there; it is left as it is").to_string(), None),
                 };
-                ui.add(egui::Label::new(text(Type::Body, state)).wrap());
+                crate::interface::selectable_caption(ui, Type::Body, state, crate::interface::TextTone::Normal, egui::TextWrapMode::Wrap);
                 ui.horizontal(|ui| {
                     if let Some((label, a)) = button
-                        && ui.button(text(Type::Body, label)).clicked()
+                        && ui.action(text(Type::Body, label)).clicked()
                     {
                         act = Some(a);
                     }
-                    if matches!(d.entry, Entry::Other(..)) && ui.button(text(Type::Body, tr!("Remove"))).clicked() {
+                    if matches!(d.entry, Entry::Other(..)) && ui.action(text(Type::Body, tr!("Remove"))).clicked() {
                         act = Some(Act::Remove);
                     }
                 });
-                ui.add(egui::Label::new(text(Type::Path, d.data_home.display().to_string()).color(T.text_faint)).wrap());
+                crate::interface::selectable_caption(ui, Type::Path, d.data_home.display().to_string(), crate::interface::TextTone::Faint, egui::TextWrapMode::Wrap);
             });
         });
     }
@@ -301,7 +302,9 @@ mod tests {
 
     /// Draws `n` whole frames of the app, the last with `events`.
     fn frames(ctx: &egui::Context, app: &mut App, n: usize, events: Vec<egui::Event>) {
-        for i in 0..n {
+        // Craft may defer the release of a press in the same raw input batch.
+        let settle = usize::from(!events.is_empty());
+        for i in 0..n + settle {
             let mut out = ctx.run_ui(input(if i + 1 == n { events.clone() } else { vec![] }), |ui| app.frame(ui));
             out.textures_delta.clear();
         }

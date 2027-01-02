@@ -24,6 +24,7 @@
 //! key listeners. Screen readers find each field as a text input (or a label, for dynamic text)
 //! with its instance name and text.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::icons::Icon;
 use crate::theme::{T, Type, text};
@@ -284,8 +285,13 @@ pub fn close(app: &mut App) {
     }
 }
 
+fn copy_output(ctx: &egui::Context, lines: &[(u64, String)]) {
+    let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
+    ctx.copy_text(text);
+}
+
 /// The Output panel (ADR 0075): what the running Test Movie writes (`trace`, frame-script logs
-/// and anything that couldn't run), or the last run's, with Clear.
+/// and anything that couldn't run), or the last run's, with Copy and Clear.
 pub fn output_panel(app: &mut App, ui: &mut egui::Ui) {
     let key = app.keymap.primary("control.test_movie").map(crate::platform::shortcut_label).unwrap_or_default();
     let lines = match app.test_movie.as_mut() {
@@ -294,10 +300,13 @@ pub fn output_panel(app: &mut App, ui: &mut egui::Ui) {
     };
     ui.horizontal(|ui| {
         let n = lines.len();
-        ui.label(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
+        ui.caption(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(n > 0, egui::Button::new(tr!("Clear"))).clicked() {
+            if ui.add_enabled(n > 0, crate::interface::Action::new(tr!("Clear"))).clicked() {
                 lines.clear();
+            }
+            if ui.add_enabled(n > 0, crate::interface::Action::new(tr!("Copy"))).on_hover_text(tr!("Copy all output lines")).clicked() {
+                copy_output(ui.ctx(), lines);
             }
         });
     });
@@ -306,12 +315,12 @@ pub fn output_panel(app: &mut App, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing.y = 2.0;
             if lines.is_empty() {
                 let hint = if key.is_empty() { tr!("Test the movie: its trace actions, frame-script logs and anything that couldn't run appear here.").to_string() } else { tr!("Test the movie ({key}): its trace actions, frame-script logs and anything that couldn't run appear here.", key = key) };
-                ui.label(text(Type::Caption, hint));
+                ui.caption(text(Type::Caption, hint));
             }
             for (tick, line) in lines.iter() {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
-                    ui.label(text(Type::Data, line.as_str()));
+                    ui.caption(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
+                    ui.selectable_caption(Type::Data, line.as_str(), crate::interface::TextTone::Normal);
                 });
             }
         });
@@ -454,25 +463,25 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
         let st = &tm.movie.state;
         let scene = tm.doc.scenes.get(st.scene).map_or("", |s| s.name.as_str());
         let frames = tm.doc.timeline(st.scene).frame_count();
-        ui.label(text(Type::Body, scene).color(T.text_dim));
-        ui.label(text(Type::Data, format!("{:>4} / {frames}", st.root.frame + 1))).on_hover_text(tr!("Main timeline frame"));
+        ui.caption(text(Type::Body, scene).color(T.text_dim));
+        ui.caption(text(Type::Data, format!("{:>4} / {frames}", st.root.frame + 1))).on_hover_text(tr!("Main timeline frame"));
         let what = if tm.paused { tr!("paused") } else if st.root.playing { tr!("playing") } else { tr!("stopped") };
-        ui.label(text(Type::Caption, what));
+        ui.caption(text(Type::Caption, what));
         // A movie that listens for keys says where they go.
         if tm.movie.state.stage.iter().any(|l| l.event.is_key()) {
             let keys = if has_keys(&ctx) { tr!("Keys go to the movie") } else { tr!("Click the movie to give it the keyboard") };
-            ui.label(text(Type::Caption, keys).color(T.text_dim));
+            ui.caption(text(Type::Caption, keys).color(T.text_dim));
         }
         ui.add_space(8.0);
-        ui.checkbox(&mut tm.hit_areas, tr!("Show hit areas")).on_hover_text(tr!("Draw where each button answers the pointer (its Hit frame) over the movie"));
+        ui.check(&mut tm.hit_areas, tr!("Show hit areas")).on_hover_text(tr!("Draw where each button answers the pointer (its Hit frame) over the movie"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // i18n-exempt: numbers and units (data)
-            ui.label(text(Type::Data, format!("{:.0} fps · {:.1} ms", tm.doc.stage.fps, tm.ms)).color(T.text_faint)).on_hover_text(tr!("Frame rate, and the time the last picture took to draw"));
+            ui.caption(text(Type::Data, format!("{:.0} fps · {:.1} ms", tm.doc.stage.fps, tm.ms)).color(T.text_faint)).on_hover_text(tr!("Frame rate, and the time the last picture took to draw"));
         });
     });
     // Why it isn't in a window of its own, when that isn't the user's choice.
     if let Some(note) = note {
-        ui.label(text(Type::Caption, note).color(T.text_dim));
+        ui.caption(text(Type::Caption, note).color(T.text_dim));
     }
     ui.add_space(4.0);
     // ---- the movie, fitted to the window, with the pointer ----
@@ -635,18 +644,21 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
     // ---- output ----
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(text(Type::Heading, tr!("Output")));
+        ui.caption(text(Type::Heading, tr!("Output")));
         let n = tm.movie.output.len();
-        ui.label(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
+        ui.caption(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
         // Kept scripts that don't run (ADR 0013) are counted once here, not every
         // time they pass; the Output's first lines say which and why.
         if tm.skipped > 0 {
             let what = trn!("{n} frame script doesn't run", "{n} frame scripts don't run", tm.skipped);
-            ui.label(text(Type::Caption, what).color(T.error)).on_hover_text(tr!("Kept with the document, but outside the ActionScript 3.0 subset AniCraft runs (or on a timeline that doesn't run scripts). The first Output lines say why; the Actions panel shows each problem in place."));
+            ui.selectable_caption(Type::Caption, what, crate::interface::TextTone::Error).on_hover_text(tr!("Kept with the document, but outside the ActionScript 3.0 subset AniCraft runs (or on a timeline that doesn't run scripts). The first Output lines say why; the Actions panel shows each problem in place."));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(n > 0, egui::Button::new(tr!("Clear"))).clicked() {
+            if ui.add_enabled(n > 0, crate::interface::Action::new(tr!("Clear"))).clicked() {
                 tm.movie.output.clear();
+            }
+            if ui.add_enabled(n > 0, crate::interface::Action::new(tr!("Copy"))).on_hover_text(tr!("Copy all output lines")).clicked() {
+                copy_output(ui.ctx(), &tm.movie.output);
             }
         });
     });
@@ -654,12 +666,12 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
         egui::ScrollArea::vertical().id_salt("test_movie_output").max_height(output_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if tm.movie.output.is_empty() {
-                ui.label(text(Type::Caption, tr!("Trace actions, frame-script logs and anything that couldn't run appear here.")));
+                ui.caption(text(Type::Caption, tr!("Trace actions, frame-script logs and anything that couldn't run appear here.")));
             }
             for (tick, line) in &tm.movie.output {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
-                    ui.label(text(Type::Data, line.as_str()));
+                    ui.caption(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
+                    ui.selectable_caption(Type::Data, line.as_str(), crate::interface::TextTone::Normal);
                 });
             }
         });
@@ -801,6 +813,278 @@ mod tests {
 
     fn lines(app: &App) -> Vec<String> {
         app.test_movie.as_ref().map(|t| t.movie.output.iter().map(|(_, l)| l.clone()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn dragging_across_an_output_line_copies_its_text() {
+        use egui::{Event, Modifiers, PointerButton, accesskit::Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        let line = "trace: missing symbol";
+        app.output_log.push((2, line.into()));
+        app.show_panel(crate::dock::Panel::Output);
+        let mut draw = |events| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        draw(vec![]);
+        let tree = draw(vec![]).accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| !n.is_hidden() && n.role() == Role::Label && n.value() == Some(line))
+            .and_then(|(_, n)| n.bounds())
+            .expect("output line");
+        let y = ((bounds.y0 + bounds.y1) / 2.0) as f32;
+        let left = egui::pos2(bounds.x0 as f32 + 0.5, y);
+        let right = egui::pos2(bounds.x1 as f32 - 0.5, y);
+        let press = |pos, pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+        draw(vec![Event::PointerMoved(left), press(left, true)]);
+        draw(vec![Event::PointerMoved(right)]);
+        draw(vec![press(right, false)]);
+        let commands = draw(vec![Event::Copy]).commands;
+        let copied = commands.iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s.as_str()),
+            _ => None,
+        });
+        assert_eq!(copied, Some(line));
+    }
+
+    #[test]
+    fn clicking_an_output_line_keeps_copy_select_all_and_editor_shortcuts_working() {
+        use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.run("draw.object_drawing", json!({"on": true}));
+        let before_draw = app.s.doc.clone();
+        app.run("draw.rect", json!({"x": 40, "y": 40, "w": 80, "h": 60, "fill": "#3366cc", "stroke": null}));
+        let undo_after_draw = app.s.history().undo_len();
+        assert_eq!(app.s.selected_elements().len(), 1);
+        let line = "trace: missing symbol";
+        app.output_log.push((2, line.into()));
+        app.show_panel(crate::dock::Panel::Output);
+        let draw = |app: &mut App, events| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+        let key_ev = |key, modifiers, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| !n.is_hidden() && n.role() == Role::Label && n.value() == Some(line))
+            .and_then(|(_, n)| n.bounds())
+            .expect("output line");
+        let center = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        // Click the Output line to focus it.
+        draw(&mut app, vec![Event::PointerMoved(center), press(center, true)]);
+        draw(&mut app, vec![press(center, false)]);
+        draw(&mut app, vec![]);
+        assert!(ctx.text_edit_focused(), "clicked Output line holds read-only text focus");
+        assert!(!crate::interface::editing_text(&ctx), "read-only selectable text is not an editable field");
+        assert_eq!(crate::a11y::keyboard(&ctx), crate::a11y::Keyboard::App);
+
+        // Ctrl/Cmd+A and Copy stay with the focused Output line, and caret/selection keys work.
+        draw(&mut app, vec![key_ev(Key::A, Modifiers::COMMAND, true), key_ev(Key::A, Modifiers::COMMAND, false)]);
+        let copied = draw(&mut app, vec![Event::Copy]).commands.into_iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some(line), "Select All + Copy copies the Output line");
+        let pos_before = app.s.selection_bounds().min;
+        draw(&mut app, vec![key_ev(Key::Home, Modifiers::NONE, true), key_ev(Key::Home, Modifiers::NONE, false)]);
+        draw(&mut app, vec![key_ev(Key::ArrowRight, Modifiers::SHIFT, true), key_ev(Key::ArrowRight, Modifiers::SHIFT, false)]);
+        let partial = draw(&mut app, vec![Event::Copy]).commands.into_iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s),
+            _ => None,
+        });
+        assert_eq!(partial.as_deref(), Some("t"), "caret/selection keys extend selection on the Output line");
+        assert_eq!(app.s.selection_bounds().min, pos_before, "caret arrows did not nudge stage artwork");
+
+        // Enter starts playback while the Output line holds read-only text focus.
+        assert!(!app.playing);
+        draw(&mut app, vec![key_ev(Key::Enter, Modifiers::NONE, true), key_ev(Key::Enter, Modifiers::NONE, false)]);
+        assert!(app.playing, "Enter starts playback while Output line is focused");
+        draw(&mut app, vec![key_ev(Key::Enter, Modifiers::NONE, true), key_ev(Key::Enter, Modifiers::NONE, false)]);
+        assert!(!app.playing, "second Enter stops playback");
+
+        // With a Subselection anchor point selected, arrows stay in the Output line (no point nudge)
+        // and Delete removes only the selected anchor point rather than deleting the whole shape.
+        let rect_id = app.s.selected_elements()[0].1.id;
+        let anchor_count = |app: &App| {
+            app.s.selected_elements().into_iter().find_map(|(_, e)| match &e.kind {
+                anicraft_engine::doc::ElementKind::Shape(sh) => {
+                    Some(sh.path.cmds.iter().filter(|c| !matches!(c, anicraft_engine::geom::PathCmd::Close)).count())
+                }
+                _ => None,
+            })
+        };
+        let anchor_pos = |app: &App| {
+            app.s.selected_elements().into_iter().find_map(|(_, e)| match &e.kind {
+                anicraft_engine::doc::ElementKind::Shape(sh) => sh.path.point(1, anicraft_engine::geom::edit::ANCHOR),
+                _ => None,
+            })
+        };
+        let anchors_before = anchor_count(&app).expect("shape anchors");
+        let pt_before = anchor_pos(&app).expect("anchor 1 position");
+        app.tool = crate::app::Tool::Subselect;
+        app.points = vec![(rect_id, 1, anicraft_engine::geom::edit::ANCHOR)];
+        draw(&mut app, vec![key_ev(Key::ArrowRight, Modifiers::NONE, true), key_ev(Key::ArrowRight, Modifiers::NONE, false)]);
+        assert_eq!(anchor_pos(&app), Some(pt_before), "arrow key in Output line did not nudge the selected anchor point");
+        draw(&mut app, vec![key_ev(Key::Delete, Modifiers::NONE, true), key_ev(Key::Delete, Modifiers::NONE, false)]);
+        assert_eq!(app.s.selected_elements().len(), 1, "Delete removed the anchor point, not the whole shape");
+        assert!(anchor_count(&app).expect("remaining anchors") < anchors_before, "anchor point was deleted");
+        app.run("edit.undo", json!({}));
+        app.points.clear();
+        app.tool = crate::app::Tool::Select;
+
+        // A tool key sent with paired Event::Text (as desktop platforms send it) still switches tools.
+        assert_eq!(app.tool, crate::app::Tool::Select);
+        draw(&mut app, vec![key_ev(Key::B, Modifiers::NONE, true), Event::Text("b".into()), key_ev(Key::B, Modifiers::NONE, false)]);
+        assert_eq!(app.tool, crate::app::Tool::Brush, "tool shortcut works while Output line is focused");
+
+        // Ctrl/Cmd+Z still undoes the document edit.
+        draw(&mut app, vec![key_ev(Key::Z, Modifiers::COMMAND, true), key_ev(Key::Z, Modifiers::COMMAND, false)]);
+        assert_eq!(app.s.doc, before_draw, "Ctrl/Cmd+Z undid the draw while Output line had focus");
+        assert_eq!(app.s.history().undo_len(), undo_after_draw - 1);
+
+        // Redo, show a status bar message, click it, and check tool key, Delete, and stage zoom.
+        app.run("edit.redo", json!({}));
+        assert_eq!(app.s.selected_elements().len(), 1);
+        let status_msg = "Saved test message";
+        app.status_ok(status_msg);
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).accesskit_update.unwrap();
+        let sb = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| !n.is_hidden() && n.role() == Role::Label && n.value() == Some(status_msg))
+            .and_then(|(_, n)| n.bounds())
+            .expect("status bar message");
+        let sc = egui::pos2(((sb.x0 + sb.x1) / 2.0) as f32, ((sb.y0 + sb.y1) / 2.0) as f32);
+        draw(&mut app, vec![Event::PointerMoved(sc), press(sc, true)]);
+        draw(&mut app, vec![press(sc, false)]);
+        draw(&mut app, vec![]);
+        assert!(ctx.text_edit_focused(), "clicked status bar message holds read-only text focus");
+        assert!(!crate::interface::editing_text(&ctx));
+
+        let zoom_before = app.view.zoom;
+        draw(&mut app, vec![key_ev(Key::Equals, Modifiers::COMMAND, true), key_ev(Key::Equals, Modifiers::COMMAND, false)]);
+        assert!(app.view.zoom > zoom_before, "zoom shortcut works while status bar message is focused");
+        draw(&mut app, vec![key_ev(Key::R, Modifiers::NONE, true), Event::Text("r".into()), key_ev(Key::R, Modifiers::NONE, false)]);
+        assert_eq!(app.tool, crate::app::Tool::Rect, "tool shortcut works while status bar message is focused");
+        draw(&mut app, vec![key_ev(Key::Delete, Modifiers::NONE, true), key_ev(Key::Delete, Modifiers::NONE, false)]);
+        assert!(app.s.selected_elements().is_empty(), "Delete works while status bar message is focused");
+    }
+
+    #[test]
+    fn reassigned_select_all_shortcut_runs_while_read_only_message_is_focused() {
+        use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.prefs.shortcuts = crate::keymap::assign(&app.prefs.shortcuts, "edit.select_all", Some(0), "Ctrl+Shift+A", true).expect("reassign select_all");
+        app.refresh_keymap();
+        app.run("draw.object_drawing", json!({"on": true}));
+        app.run("draw.rect", json!({"x": 40, "y": 40, "w": 60, "h": 40, "fill": "#3366cc", "stroke": null}));
+        app.run("draw.rect", json!({"x": 140, "y": 40, "w": 60, "h": 40, "fill": "#cc3366", "stroke": null}));
+        app.run("edit.deselect", json!({}));
+        assert!(app.s.selected_elements().is_empty());
+
+        let line = "trace: custom keymap check";
+        app.output_log.push((1, line.into()));
+        app.show_panel(crate::dock::Panel::Output);
+        let draw = |app: &mut App, events| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+        let key_ev = |key, modifiers, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| !n.is_hidden() && n.role() == Role::Label && n.value() == Some(line))
+            .and_then(|(_, n)| n.bounds())
+            .expect("output line");
+        let center = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        draw(&mut app, vec![Event::PointerMoved(center), press(center, true)]);
+        draw(&mut app, vec![press(center, false)]);
+        draw(&mut app, vec![]);
+        assert!(crate::interface::read_only_text_focused(&ctx));
+
+        // Ctrl/Cmd+A still selects the read-only text (and Copy copies it), not the stage.
+        draw(&mut app, vec![key_ev(Key::A, Modifiers::COMMAND, true), key_ev(Key::A, Modifiers::COMMAND, false)]);
+        let copied = draw(&mut app, vec![Event::Copy]).commands.into_iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some(line), "Ctrl/Cmd+A + Copy stays with the focused Output line");
+        assert!(app.s.selected_elements().is_empty(), "Ctrl/Cmd+A did not select stage elements");
+
+        // The reassigned shortcut (Ctrl+Shift+A) still runs edit.select_all on the stage.
+        let chord = Modifiers::COMMAND | Modifiers::SHIFT;
+        draw(&mut app, vec![key_ev(Key::A, chord, true), key_ev(Key::A, chord, false)]);
+        assert_eq!(app.s.selected_elements().len(), 2, "reassigned edit.select_all shortcut selected both stage shapes");
+    }
+
+    #[test]
+    fn output_copy_button_copies_all_lines_in_panel_and_test_movie_window() {
+        use egui::{Event, Modifiers, PointerButton, accesskit::Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        let expected = "line one\nline two\nline three";
+        app.output_log = vec![(1, "line one".into()), (2, "line two".into()), (3, "line three".into())];
+        app.show_panel(crate::dock::Panel::Output);
+        let draw = |app: &mut App, events| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+        let click_copy = |app: &mut App| -> Option<String> {
+            draw(app, vec![]);
+            let tree = draw(app, vec![]).accesskit_update.unwrap();
+            let b = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| !n.is_hidden() && n.role() == Role::Button && n.label() == Some("Copy"))
+                .and_then(|(_, n)| n.bounds())
+                .expect("Copy button");
+            let pt = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+            draw(app, vec![Event::PointerMoved(pt), press(pt, true)]);
+            draw(app, vec![press(pt, false)]).commands.into_iter().rev().find_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            })
+        };
+        assert_eq!(click_copy(&mut app).as_deref(), Some(expected), "Output panel Copy copies all lines");
+
+        // Also check the Test Movie window's Output Copy button.
+        crate::dock_ui::apply(&mut app, vec![crate::dock_ui::Act::Close(crate::dock::Panel::Output)]);
+        app.prefs.test_movie_window = false;
+        open(&mut app);
+        if let Some(tm) = app.test_movie.as_mut() {
+            tm.movie.output = vec![(1, "line one".into()), (2, "line two".into()), (3, "line three".into())];
+        }
+        assert_eq!(click_copy(&mut app).as_deref(), Some(expected), "Test Movie Output Copy copies all lines");
     }
 
     #[test]
