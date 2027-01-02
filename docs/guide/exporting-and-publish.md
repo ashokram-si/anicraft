@@ -296,10 +296,11 @@ first and, if the animation breaks any, says which and writes nothing:
   sticker can't hold, such as masks, solid layers, image layers or layer effects.
 
 A picture that is placed whole, as an import or the Library places it, is written as an image
-layer, so the export is refused: remove it, or redraw it as vector artwork. Other bitmap fills
-(cropped, repeated, warped or with a stroke) aren't written into a Lottie export at all (the
-export's report names them), so the sticker comes out without them: check that it still looks
-right. Text is written as shapes, which a sticker can hold.
+layer, also when it has a variable-width stroke, so the export is refused: remove it, or redraw
+it as vector artwork. Other bitmap fills (cropped, repeated, warped or with a stroke of even
+width) aren't written into a Lottie export at all (the export's report names them), so the
+sticker comes out without them: check that it still looks right. Text is written as shapes,
+which a sticker can hold.
 
 Three rules can't be checked, so check them yourself (the status bar and the Publish report
 remind you): artwork must stay inside the 512 × 512 canvas; a sticker plays on a loop, so the
