@@ -2,6 +2,117 @@
 
 ## Unreleased
 
+* **JPEG image and JPEG sequence** (#925, backlog P-036). **File › Export › Export Frame as
+  JPEG…** and **Export JPEG Sequence…** (`file.export_jpeg`, `file.export_jpeg_sequence`, and
+  `export --format jpeg` or `jpeg-sequence` in the CLI) write frames as smaller files, with a
+  **Quality** from 1 to 100 (90 by default). JPEG has no transparency, so the stage colour is
+  always behind the artwork. Both are also in Publish Settings.
+* **Import Image Sequence** (#999, backlog P-037). Choosing a numbered picture in **File ›
+  Import › Import to Stage…** or **File › Import › Import Image Sequence…** searches its folder
+  on a background thread and asks whether to **Import entire sequence**, **Import from this
+  image**, **Import only this image**, or **Cancel**, with an **Only import sequentially
+  numbered images** check box (on by default for consecutive +1 numbering; off to include
+  skipped numbers), live counts and first/last file names, and immediate progress and Cancel
+  while searching and reading. `file.import_image_sequence` also accepts `start` (`"first"` or
+  `"picked"`) and `gaps` (default `false`; `true` to import across gaps, counting and reporting
+  missing numbers) with `path`. One import takes at most 2000 pictures, 1 GB of decoded
+  pictures and the room left on the timeline, and says what it left out; a run whose picture
+  files together exceed 512 MB is refused instead. An import read ahead is applied only to the
+  scene it was asked in, and is refused once that scene is gone or was made again. Open menus now close
+  before the system file picker opens.
+* **A session that froze the computer on a Mac with an AMD card starts safer next time** (#1166,
+  mitigation; not yet confirmed on the reported Mac). While AniCraft runs on the Metal window with the
+  stage on the graphics card, a small marker in the `Logs` folder is held. A normal close removes
+  it. If the next start finds a marker that no session holds, the last session did not end cleanly:
+  for the next three starts AniCraft opens OpenGL first and draws the stage on the CPU, says so in
+  the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
+  `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
+  unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+
+## 0.4.1 (2026-12-30)
+
+* **Linux RPM packages use the installed local ArtCraft repository signing key** (#1159). Installing a release `.rpm` now configures `artcraft.repo` to point `gpgkey` at `/etc/pki/rpm-gpg/RPM-GPG-KEY-artcraft` (matching ArtCraft Launcher) and re-verifies the local key file before publishing the repository or refreshing dnf metadata.
+
+## 0.4.0 (2026-12-29)
+
+* **Absent Tools colours are marked with a red slash** (#1045). When the fill or stroke is
+  No colour, its Tools swatch now shows a red slash, so an absent colour no longer looks like
+  white or transparent.
+* **Choosing No colour closes the colour picker, and the stage is the tools' again at once**
+  (#1047). The Stroke picker stayed open after No colour turned the stroke off; it now closes
+  like an ordinary swatch. Closing a picker by a swatch, No colour, or a colour taken from the
+  stage also hands the stage back immediately, so a Pen press straight after closing is no
+  longer swallowed.
+* **A failed autosave of a document in another tab is reported and retried.** Autosave now
+  checks the documents in the background tabs as well as the shown one. When a copy of a
+  background document fails, the status bar names that document and AniCraft keeps trying
+  while its tab stays where it is; before, the failure went unnoticed and the copy was not
+  written again until the document was shown.
+* **A save or autosave that would be too large to open again is refused with the reason.** An
+  .anicraft file over the 1 GB limit that AniCraft reads is now refused on save and autosave, with
+  its size, the limit, and what to remove, and the file on disk is left as it was. Before, the
+  file was written and then could not be opened.
+* **Stage playback no longer plays the next scene's sounds past the end of the scene.** When the
+  playhead reaches the end of a scene (or is about to loop), only that scene's sounds are playing,
+  so a window that is covered or not redrawn can no longer let the next scene's sound through.
+  Event sounds still ringing at the end play out as before. Test Movie and exports are unchanged.
+* **Cancelling a video export stops an encoder that has stalled.** A cancel now ends an ffmpeg
+  that has stopped reading its input, or that keeps running after its input has ended, within
+  moments, and the existing file is kept. Before, the export could wait for the encoder
+  indefinitely.
+* **A failed image or web export keeps the file it would have replaced** (A10). Export Frame as
+  PNG or SVG, the PNG and SVG sequences, Export Animated GIF, Animated PNG and WebP, Export Lottie
+  Animation and Export HTML Canvas write each file in full beside the target first, then put it in
+  place. A write that fails part-way (a full disk, an encoder error) leaves the previous file
+  byte for byte and no temporary file. A sprite sheet's PNG and its frame map go in place together:
+  if the second can't be written, the first goes back to its old version.
+* **Animated GIF and sprite sheet timing above 50 fps** (A12). A GIF stores delays in whole
+  centiseconds and browsers slow down anything under 2 cs, so a 60 fps movie used to play about
+  a fifth too slowly, and 120 and 240 fps movies 2.4 and 4.8 times too slowly. Up to 50 fps a GIF is unchanged. Above 50 fps it keeps
+  fewer frames, each shown for 2 cs or more, taking each from the movie at the moment it starts,
+  so the running time stays within a centisecond of the movie's. Publish and the command line get
+  the same timing. A sprite sheet keeps every frame and writes each frame's duration in
+  milliseconds, rounded so the total matches the running time within a millisecond at any rate;
+  it used to write centiseconds, which could not represent 240 fps.
+* **Single-frame exports stop at the end of the current scene** (A14). Export Frame as PNG used to
+  draw the next scene's frame when the frame number ran past the scene's end, while Export Frame as
+  SVG refused it. Both now refuse a frame past the current scene's last frame, and name the frame
+  and the scene's frame count. Movie-wide ranges (`from`, `to`) are unchanged.
+* **Lottie files open whatever the position of their layers** (A15). A `.json` file was taken for
+  a Lottie animation only if its first megabyte held the word `layers`, so one with large assets
+  first fell through to the native reader and failed with a misleading error. AniCraft now
+  recognises a Lottie by its top-level structure, up to the Lottie size limit. Native `.json`
+  documents still open as before, and a damaged Lottie file is reported as a Lottie file.
+* **Safer saving over existing files.** Save refuses when the file changed on disk since the
+  document was opened or last saved, so a newer version is not overwritten; Save As still keeps
+  your version under another name, and reopening the file takes the version on disk. A read-only
+  document file is not replaced, and a replaced document keeps its file permissions. A recovery
+  copy no longer points Save at an original that changed after the copy was written, even within
+  the same second.
+* **Publish reports failure to scripts and assistants.** When a format fails or a publish is
+  cancelled, `file.publish` now exits with status 1 on the command line, marks the assistant
+  tool result as an error, and sets `"ok": false` in `serve`. The full report (each format's
+  files and messages) is still shown with the error, and a publish where only some formats
+  worked still lists the files it wrote. Skipped formats alone still count as success.
+* **Publish warns when artwork was left out.** When a format's frame is too large to draw and
+  artwork is left out, the publish report says so, and the warning is kept in the result for
+  scripts and assistants.
+* **The browser archive failure is no longer hidden.** In the browser version, when several
+  published files can't be packed into one ZIP download, the final status now shows that
+  failure instead of a success message.
+* **A finished format is never dropped from the publish report.** A format's result could go
+  missing from the report when the publish finished at the same moment it arrived.
+* **Exports and publishing protect the files they would replace.** An export never replaces
+  the document it was made from, even when you confirm, and a hard link to that document
+  counts as the document too, on Windows as on Unix.
+  A PNG or SVG sequence asks before it replaces a frame, by the frame's name, also where its
+  folder can't be listed, and asks about no other file in the folder. Publish lists and asks
+  about each frame file it writes, so a frame another program put there isn't replaced
+  without asking, and two formats can't write the same frame. A sprite sheet's image must be
+  a `.png` file, with its frame map beside it as `.json`, and the two can't be one file.
+* **Break Apart keeps a faded shape's look.** Breaking apart a half-transparent instance whose
+  artwork is a filled, stroked shape no longer changes how it looks: the shape now fades as one,
+  so where its stroke lies over its fill the two no longer show through each other.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
@@ -40,13 +151,7 @@
   unapplied, and a recovery copy that falls due while the window is covered, minimized or in
   the background is still written, so a crash then no longer loses work autosave should have
   protected. Only painting waits for the window to be shown again.
-* **JPEG image and JPEG sequence** (#925, backlog P-036). **File › Export › Export Frame as
-  JPEG…** and **Export JPEG Sequence…** (`file.export_jpeg`, `file.export_jpeg_sequence`, and
-  `export --format jpeg` or `jpeg-sequence` in the CLI) write frames as smaller files, with a
-  **Quality** from 1 to 100 (90 by default). JPEG has no transparency, so the stage colour is
-  always behind the artwork. Both are also in Publish Settings.
 
-## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a
   frame cell with **Edit Multiple Frames** on now takes its artwork as the multi-frame selection,

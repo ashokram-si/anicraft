@@ -14,6 +14,7 @@
 //! zoom rests. With no render thread (the browser) moving around the stage draws for at most
 //! `INLINE_BUDGET` of a frame.
 
+use crate::interface::EditorUi as _;
 use crate::app::{App, Drag, Tool, XfKind};
 use crate::prefs::RenderMode;
 use crate::theme::{T, to_color32};
@@ -410,6 +411,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let tool_menu = app.tool_flyout.blocks_stage(ui.ctx());
     let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() || tool_menu { Sense::hover() } else { Sense::click_and_drag() });
     // The drawing surface: Ctrl+F6 lands here, and screen readers hear the tool in hand.
+    crate::interface::stage(ui.ctx(), resp.id);
     crate::a11y::anchor(ui, crate::a11y::Region::Stage, canvas, &resp);
     let show_edges = !app.s.aids.hide_edges;
     let size = vec2(app.s.doc.stage.width as f32, app.s.doc.stage.height as f32);
@@ -1213,44 +1215,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["edit.paste", "edit.paste_in_place", "edit.select_all", "timeline.insert_keyframe", "timeline.insert_blank_keyframe"] {
                 crate::menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             for id in ["edit.undo", "edit.redo"] {
                 crate::menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             // Modify › Document Settings, as Animate's "Document..." here (#1023).
             crate::menus::cmd_item(app, ui, "doc.set_stage");
         } else {
             for id in ["edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete"] {
                 crate::menus::cmd_item(app, ui, id);
             }
-            ui.separator();
-            ui.menu_button(tr!("Transform"), |ui| {
+            ui.rule();
+            ui.submenu(tr!("Transform"), |ui| {
                 for id in ["modify.rotate_cw", "modify.rotate_ccw", "modify.flip_h", "modify.flip_v"] {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
-            ui.menu_button(tr!("Align"), |ui| {
+            ui.submenu(tr!("Align"), |ui| {
                 for id in ["align.left", "align.hcenter", "align.right", "align.top", "align.vcenter", "align.bottom", "align.distribute_h", "align.distribute_v", "align.space_h", "align.space_v", "align.match_width", "align.match_height", "align.match_size"] {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
-            ui.separator();
+            ui.rule();
             for id in ["modify.convert_to_symbol", "modify.break_apart", "modify.break_apart_to_layers", "modify.distribute_to_layers", "modify.distribute_to_keyframes", "modify.group", "modify.ungroup"] {
                 crate::menus::cmd_item(app, ui, id);
             }
             // Modify › Combine Objects (ADR 0073), as in Animate's menu.
-            ui.menu_button(tr!("Combine Objects"), |ui| {
+            ui.submenu(tr!("Combine Objects"), |ui| {
                 for id in ["modify.union", "modify.intersect", "modify.punch", "modify.crop", "modify.create_object"] {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
-            ui.menu_button(tr!("Arrange"), |ui| {
+            ui.submenu(tr!("Arrange"), |ui| {
                 for id in ["arrange.bring_to_front", "arrange.send_to_back"] {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
-            ui.separator();
+            ui.rule();
             for id in ["timeline.insert_keyframe", "timeline.create_tween", "timeline.create_shape_tween", "edit.deselect"] {
                 crate::menus::cmd_item(app, ui, id);
             }
@@ -5286,15 +5288,20 @@ pub fn commit_text(app: &mut App) {
     }
 }
 
+/// The widget id of the stage's live text editor.
+pub(crate) fn stage_text_id() -> egui::Id {
+    egui::Id::unique("stage_text_edit_field")
+}
+
 /// The field text is typed in, over the stage at the text's top-left corner, each run shown in
 /// its own colour, size and style (ADR 0085). Esc or a click elsewhere finishes (a click in
 /// Properties' text styles keeps it open); Enter starts a new line.
 fn text_editor(app: &mut App, ui: &mut egui::Ui, stage_origin: Pos2, zoom: f32) {
-    let focused_id = egui::Id::unique("stage_text_edit_field");
+    let focused_id = stage_text_id();
     let had_focus = ui.ctx().memory(|m| m.has_focus(focused_id));
     crate::rich_edit::watch_clipboard(app, ui.ctx(), had_focus);
     let paper = crate::theme::stage_text_colour(anicraft_engine::doc::Rgba { a: 1.0, ..app.s.doc.stage.background });
-    let held = app.text_props_rect.zip(ui.ctx().input(|i| i.pointer.interact_pos())).is_some_and(|(r, p)| r.contains(p)) || egui::Popup::is_any_open(ui.ctx());
+    let held = app.text_props_rect.zip(ui.ctx().input(|i| i.pointer.interact_pos())).is_some_and(|(r, p)| r.contains(p)) || crate::interface::any_popup_open(ui.ctx());
     // As wide as the block being edited (at the zoom), so its lines break as they do.
     let block_w = app.text_edit.as_ref().and_then(|te| te.element).and_then(|id| app.s.visible_elements().into_iter().find(|e| e.id == id)).and_then(|e| match &e.kind {
         anicraft_engine::doc::ElementKind::Text(t) => Some(t.width.unwrap_or(t.box_width)),
@@ -5319,18 +5326,24 @@ fn text_editor(app: &mut App, ui: &mut egui::Ui, stage_origin: Pos2, zoom: f32) 
             let r = ui
                 .add(egui::TextEdit::multiline(&mut te.text).id(focused_id).font(crate::theme::stage_text_font(size)).desired_rows(1).desired_width(width).background_color(paper).hint_text(tr!("Type text")).layouter(&mut layouter))
                 .named(tr!("Text on the stage"));
-            if let Some(range) = egui::text_edit::TextEditState::load(ui.ctx(), r.id).and_then(|s| s.cursor.char_range()) {
+            if ui.ctx().memory(|m| m.has_focus(r.id))
+                && let Some(range) = egui::text_edit::TextEditState::load(ui.ctx(), r.id).and_then(|s| s.cursor.char_range())
+            {
                 te.sel = (range.secondary.index.0 as u32, range.primary.index.0 as u32);
             }
             if te.focus {
-                // Back in the editor (after a style was picked): the selection as it was.
-                if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), r.id) {
-                    let (a, b) = te.sel;
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a as usize), egui::text::CCursor::new(b as usize))));
-                    state.store(ui.ctx(), r.id);
-                }
-                r.request_focus();
                 te.focus = false;
+                if !r.lost_focus() {
+                    // Back in the editor (after a style was picked): the selection as it was.
+                    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), r.id) {
+                        let (a, b) = te.sel;
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a as usize), egui::text::CCursor::new(b as usize))));
+                        state.store(ui.ctx(), r.id);
+                    }
+                    r.request_focus();
+                } else if !held {
+                    done = true;
+                }
             } else if r.lost_focus() && !held {
                 done = true;
             }
@@ -6607,7 +6620,7 @@ mod pointer_tests {
         let secondary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
         // The middle of the menu item whose name starts with `name`.
         let find = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str| {
-            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(name)));
+            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label().is_some_and(|l| l.starts_with(name)));
             item.and_then(|(_, n)| n.bounds()).map(|b| pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
         };
 
@@ -6633,6 +6646,189 @@ mod pointer_tests {
         frame(&mut app, vec![button(item, true)]);
         frame(&mut app, vec![button(item, false)]);
         assert!(app.doc_settings.is_some(), "choosing it opens the dialog");
+    }
+
+    /// The selection menu's submenu openers are Craft menu rows (role MenuItem, not egui buttons): resting the
+    /// pointer on Transform opens its rows, and choosing one runs the command.
+    #[test]
+    fn selection_menu_submenu_opener_is_a_menu_item_and_opens() {
+        let (mut app, ctx, at) = scene();
+        ctx.enable_accesskit();
+        let mut t = 1.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let secondary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        let find = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str| {
+            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label().is_some_and(|l| l.starts_with(name)));
+            item.and_then(|(_, n)| n.bounds()).map(|b| pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
+        };
+        let p = at(200.0, 160.0);
+        frame(&mut app, vec![Event::PointerMoved(p)]);
+        frame(&mut app, vec![secondary(p, true)]);
+        frame(&mut app, vec![secondary(p, false)]);
+        let nodes = frame(&mut app, Vec::new());
+        let opener = find(&nodes, "Transform").expect("Transform is a menu row");
+        assert!(find(&nodes, "Flip Horizontal").is_none(), "the submenu is closed until the row is rested on");
+        frame(&mut app, vec![Event::PointerMoved(opener)]);
+        frame(&mut app, Vec::new());
+        let nodes = frame(&mut app, Vec::new());
+        let flip = find(&nodes, "Flip Horizontal").expect("resting on Transform opens its rows");
+        let before = app.s.history_len();
+        frame(&mut app, vec![Event::PointerMoved(flip)]);
+        frame(&mut app, vec![button(flip, true)]);
+        frame(&mut app, vec![button(flip, false)]);
+        assert!(app.s.history_len() > before, "Flip Horizontal ran");
+    }
+
+    /// Regression test: the stage context menu can be navigated with arrow keys alone,
+    /// its Transform submenu opens via Right/Enter, Left leaves it, and Enter invokes a row inside it.
+    #[test]
+    fn stage_context_menu_transform_submenu_works_with_keyboard_alone() {
+        let (mut app, ctx, at) = scene();
+        ctx.enable_accesskit();
+        let mut t = 1.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("a11y tree")
+        };
+        let secondary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        let key = |k: Key| {
+            vec![
+                Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ]
+        };
+        let focused_label = |tree: &egui::accesskit::TreeUpdate| {
+            tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_owned))
+        };
+        let has_item = |tree: &egui::accesskit::TreeUpdate, name: &str| {
+            tree.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label().is_some_and(|l| l.starts_with(name)))
+        };
+        // Open the stage context menu on the selected rectangle, then move pointer away so hover never interferes.
+        let p = at(200.0, 160.0);
+        frame(&mut app, vec![Event::PointerMoved(p)]);
+        frame(&mut app, vec![secondary(p, true)]);
+        frame(&mut app, vec![secondary(p, false)]);
+        let tree = frame(&mut app, vec![Event::PointerMoved(Pos2::ZERO)]);
+        assert!(has_item(&tree, "Transform"), "stage context menu opened");
+        assert!(!has_item(&tree, "Flip Horizontal"), "Transform submenu starts closed");
+        // Navigate down with ArrowDown until Transform has focus (each key settles on the next pass).
+        let mut tree = frame(&mut app, Vec::new());
+        for _ in 0..12 {
+            let _ = frame(&mut app, key(Key::ArrowDown));
+            tree = frame(&mut app, Vec::new());
+            if focused_label(&tree).as_deref() == Some("Transform") {
+                break;
+            }
+        }
+        assert_eq!(focused_label(&tree).as_deref(), Some("Transform"), "ArrowDown reached Transform");
+        // Right enters Transform and focuses its first enabled row (Rotate 90° CW).
+        let _ = frame(&mut app, key(Key::ArrowRight));
+        let _ = frame(&mut app, Vec::new());
+        let tree = frame(&mut app, Vec::new());
+        assert!(has_item(&tree, "Flip Horizontal"), "Right opened Transform submenu");
+        assert_eq!(focused_label(&tree).as_deref(), Some("Rotate 90° CW"), "focus landed on Transform's first row");
+        // Left leaves Transform back to its opener row and closes the submenu.
+        let _ = frame(&mut app, key(Key::ArrowLeft));
+        let _ = frame(&mut app, Vec::new());
+        let tree = frame(&mut app, Vec::new());
+        assert_eq!(focused_label(&tree).as_deref(), Some("Transform"), "Left returned to Transform");
+        assert!(!has_item(&tree, "Flip Horizontal"), "Left closed Transform submenu");
+        // Enter opens Transform again; ArrowDown twice reaches Flip Horizontal; Enter runs it.
+        let _ = frame(&mut app, key(Key::Enter));
+        let _ = frame(&mut app, Vec::new());
+        let tree = frame(&mut app, Vec::new());
+        assert_eq!(focused_label(&tree).as_deref(), Some("Rotate 90° CW"));
+        let _ = frame(&mut app, key(Key::ArrowDown));
+        let _ = frame(&mut app, Vec::new());
+        let _ = frame(&mut app, key(Key::ArrowDown));
+        let tree = frame(&mut app, Vec::new());
+        assert_eq!(focused_label(&tree).as_deref(), Some("Flip Horizontal"), "ArrowDown reached Flip Horizontal");
+        let before = app.s.history_len();
+        let _ = frame(&mut app, key(Key::Enter));
+        let tree = frame(&mut app, Vec::new());
+        assert!(app.s.history_len() > before, "Enter ran Flip Horizontal");
+        assert!(!has_item(&tree, "Transform"), "invoking the submenu row closed the context menu");
+    }
+
+    /// Edit Multiple Frames opens Transform and Align through a shared submenu.
+    #[test]
+    fn edit_multiple_frames_menu_submenu_openers_are_menu_items_and_open() {
+        let (mut app, ctx, at) = scene();
+        ctx.enable_accesskit();
+        crate::onion::toggle_edit_multiple(&mut app);
+        crate::onion::select_all(&mut app);
+        assert!(!app.onion_ui.sel.is_empty() && app.s.selection.is_empty(), "the rectangle is selected across frames, not on the stage");
+        let mut t = 1.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let secondary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        let find = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str| {
+            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label().is_some_and(|l| l.starts_with(name)));
+            item.and_then(|(_, n)| n.bounds()).map(|b| pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
+        };
+        type Nodes = Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>;
+        let open = |app: &mut App, frame: &mut dyn FnMut(&mut App, Vec<Event>) -> Nodes| {
+            let p = at(200.0, 160.0);
+            frame(app, vec![Event::PointerMoved(p)]);
+            frame(app, vec![secondary(p, true)]);
+            frame(app, vec![secondary(p, false)]);
+            frame(app, Vec::new())
+        };
+        // Align first: its rows open on a rest and nothing runs; Escape closes the menu without an edit.
+        let nodes = open(&mut app, &mut frame);
+        assert!(find(&nodes, "Cut").is_some(), "the Edit Multiple Frames menu is open");
+        let align = find(&nodes, "Align").expect("Align is a menu row");
+        assert!(find(&nodes, "Left").is_none() && find(&nodes, "Bottom").is_none(), "Align's rows are closed until it is rested on");
+        frame(&mut app, vec![Event::PointerMoved(align)]);
+        frame(&mut app, Vec::new());
+        let nodes = frame(&mut app, Vec::new());
+        assert!(find(&nodes, "Left").is_some() && find(&nodes, "Bottom").is_some(), "resting on Align opens its rows, Left to Bottom");
+        let steps = app.s.history_len();
+        frame(&mut app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        frame(&mut app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        frame(&mut app, Vec::new());
+        assert_eq!(app.s.history_len(), steps, "opening and leaving Align edits nothing");
+        // Transform: the submenu is closed until its row is rested on, then Flip Horizontal runs once.
+        let nodes = open(&mut app, &mut frame);
+        let opener = find(&nodes, "Transform").expect("Transform is a menu row");
+        assert!(find(&nodes, "Flip Horizontal").is_none(), "the submenu is closed until the row is rested on");
+        frame(&mut app, vec![Event::PointerMoved(opener)]);
+        frame(&mut app, Vec::new());
+        let nodes = frame(&mut app, Vec::new());
+        let flip = find(&nodes, "Flip Horizontal").expect("resting on Transform opens its rows");
+        frame(&mut app, vec![Event::PointerMoved(flip)]);
+        frame(&mut app, vec![button(flip, true)]);
+        frame(&mut app, vec![button(flip, false)]);
+        assert_eq!(app.s.history_len(), steps + 1, "Flip Horizontal ran once, one undo step");
     }
 
     /// #343 (P-017): the first click that takes one piece of raw artwork with others joined to it

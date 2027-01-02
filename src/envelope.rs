@@ -11,6 +11,7 @@
 //! part cut away stays in view (drawn faint) and a handle can be dragged back out. The points
 //! can be typed below too.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::icons::Icon;
@@ -128,7 +129,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .min_size([420.0, 2.0 * LANE_H + RULER_H + 120.0])
         .show(ctx, |ui| body(app, &mut ed, ui, &t));
     crate::a11y::name_title_bar(&shown, &title);
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc = !crate::interface::any_popup_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     if open && !esc {
         app.envelope = Some(ed);
     }
@@ -169,16 +170,16 @@ fn body(app: &mut App, ed: &mut EnvelopeEditor, ui: &mut egui::Ui, t: &Target) {
     let mut pts = points_of(t);
     // ---- effect, preview, zoom, units ----
     ui.horizontal(|ui| {
-        ui.label(text(Type::Label, tr!("Effect")));
-        egui::ComboBox::from_id_salt("envelope_effect").width(160.0).selected_text(crate::i18n::t(t.fs.effect.label())).show_ui(ui, |ui| {
+        ui.caption(text(Type::Label, tr!("Effect")));
+        crate::interface::Picker::new("envelope_effect").width(160.0).selected_text(crate::i18n::t(t.fs.effect.label())).show_ui(ui, |ui| {
             for e in SoundEffect::PRESETS {
-                if ui.selectable_label(t.fs.effect == e, crate::i18n::t(e.label())).on_hover_text(crate::i18n::t(e.hint())).clicked() && t.fs.effect != e {
+                if ui.choice(t.fs.effect == e, crate::i18n::t(e.label())).on_hover_text(crate::i18n::t(e.hint())).clicked() && t.fs.effect != e {
                     app.run("sound.set", json!({"layer": ed.layer.0, "frame": ed.frame, "effect": e.key()}));
                     ed.selected = None;
                 }
             }
             let custom = matches!(t.fs.effect, SoundEffect::Custom(_));
-            if ui.selectable_label(custom, tr!("Custom")).on_hover_text(crate::i18n::t(SoundEffect::Custom(Vec::new()).hint())).clicked() && !custom {
+            if ui.choice(custom, tr!("Custom")).on_hover_text(crate::i18n::t(SoundEffect::Custom(Vec::new()).hint())).clicked() && !custom {
                 app.run("sound.set", json!({"layer": ed.layer.0, "frame": ed.frame, "effect": "custom"}));
             }
         })
@@ -188,27 +189,27 @@ fn body(app: &mut App, ed: &mut EnvelopeEditor, ui: &mut egui::Ui, t: &Target) {
         if crate::timeline::icon_button(ui, tr!("Play the sound with this envelope"), None, Icon::Play).clicked() {
             preview(app, t);
         }
-        if ui.small_button(tr!("Stop")).on_hover_text(tr!("Stop the preview")).clicked() {
+        if ui.compact_action(tr!("Stop")).on_hover_text(tr!("Stop the preview")).clicked() {
             app.sound.stop();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.selectable_label(ed.frames, tr!("Frames")).on_hover_text(tr!("Read times in frames")).clicked() {
+            if ui.choice(ed.frames, tr!("Frames")).on_hover_text(tr!("Read times in frames")).clicked() {
                 ed.frames = true;
             }
-            if ui.selectable_label(!ed.frames, tr!("Seconds")).on_hover_text(tr!("Read times in seconds")).clicked() {
+            if ui.choice(!ed.frames, tr!("Seconds")).on_hover_text(tr!("Read times in seconds")).clicked() {
                 ed.frames = false;
             }
             ui.add_space(8.0);
             let total = total_seconds(t, &pts);
             let shown = ed.window.unwrap_or(total);
-            if ui.small_button(tr!("Fit")).on_hover_text(tr!("Show the whole sound")).named(tr!("Zoom to fit")).clicked() {
+            if ui.compact_action(tr!("Fit")).on_hover_text(tr!("Show the whole sound")).named(tr!("Zoom to fit")).clicked() {
                 ed.window = None;
                 ed.from = 0.0;
             }
-            if ui.small_button("+").on_hover_text(tr!("Zoom in")).named(tr!("Zoom in")).clicked() {
+            if ui.compact_action("+").on_hover_text(tr!("Zoom in")).named(tr!("Zoom in")).clicked() {
                 ed.window = Some((shown * 0.5).max(1.0 / f64::from(fps) / 4.0));
             }
-            if ui.small_button("−").on_hover_text(tr!("Zoom out")).named(tr!("Zoom out")).clicked() {
+            if ui.compact_action("−").on_hover_text(tr!("Zoom out")).named(tr!("Zoom out")).clicked() {
                 let w = shown * 2.0;
                 ed.window = if w >= total { None } else { Some(w) };
             }
@@ -363,39 +364,55 @@ fn body(app: &mut App, ed: &mut EnvelopeEditor, ui: &mut egui::Ui, t: &Target) {
         let sel = ed.selected.filter(|&i| i < pts.len());
         match sel.and_then(|i| pts.get(i).copied().map(|q| (i, q))) {
             Some((i, mut q)) => {
-                ui.label(text(Type::Label, tr!("Point {index} of {count}", index = i + 1, count = pts.len())));
+                ui.caption(text(Type::Label, tr!("Point {index} of {count}", index = i + 1, count = pts.len())));
                 let lo = i.checked_sub(1).and_then(|j| pts.get(j)).map_or(0.0, |n| n.at);
                 let hi = pts.get(i + 1).map_or(MAX_ENVELOPE_SECONDS, |n| n.at);
-                let mut edit = false;
+                let mut point_field: Option<egui::Response> = None;
+                let mut record_point = |r: egui::Response| {
+                    if crate::interface::escaped(&r) || (r.changed() && point_field.as_ref().is_none_or(|prev| !crate::interface::escaped(prev))) {
+                        point_field = Some(r);
+                    }
+                };
                 with_type(ui, Type::Data, |ui| {
                     if ed.frames {
                         let mut f = q.at * f64::from(fps);
-                        edit |= ui.add(egui::DragValue::new(&mut f).range(lo * f64::from(fps)..=hi * f64::from(fps)).speed(0.1).max_decimals(1).suffix(" f")).named(tr!("Point time")).changed();
-                        q.at = f / f64::from(fps);
+                        let r = ui.add(crate::interface::Number::new(&mut f).range(lo * f64::from(fps)..=hi * f64::from(fps)).speed(0.1).max_decimals(1).suffix(" f").name(tr!("Point time")));
+                        if r.changed() {
+                            q.at = f / f64::from(fps);
+                        }
+                        record_point(r);
                     } else {
-                        edit |= ui.add(egui::DragValue::new(&mut q.at).range(lo..=hi).speed(0.005).max_decimals(3).suffix(" s")).named(tr!("Point time")).changed();
+                        let r = ui.add(crate::interface::Number::new(&mut q.at).range(lo..=hi).speed(0.005).max_decimals(3).suffix(" s").name(tr!("Point time")));
+                        record_point(r);
                     }
                     for (left, v) in [(true, &mut q.left), (false, &mut q.right)] {
-                        ui.label(text(Type::Label, if left { tr!("Left") } else { tr!("Right") }));
+                        ui.caption(text(Type::Label, if left { tr!("Left") } else { tr!("Right") }));
                         let mut pct = f64::from(*v) * 100.0;
-                        if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %")).named(if left { tr!("Left channel volume") } else { tr!("Right channel volume") }).changed() {
+                        let r = ui.add(crate::interface::Number::new(&mut pct).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %").name(if left { tr!("Left channel volume") } else { tr!("Right channel volume") }));
+                        if r.changed() {
                             *v = (pct / 100.0) as f32;
-                            edit = true;
                         }
+                        record_point(r);
                     }
                 });
-                if edit && let Some(slot) = pts.get_mut(i) {
-                    *slot = q;
-                    changed = Some((tr_noop!("Envelope Point"), true));
+                if let Some(resp) = point_field {
+                    if let Some(slot) = pts.get_mut(i) {
+                        *slot = q;
+                    }
+                    let list: Vec<serde_json::Value> = clean_points(&pts).iter().map(|p| json!({"at": p.at, "left": p.left, "right": p.right})).collect();
+                    let p = json!({"layer": ed.layer.0, "frame": ed.frame, "envelope": list});
+                    crate::panels::transform_fields(app, &[&resp], tr_noop!("Envelope Point"), |app| {
+                        app.run("sound.set", p);
+                    });
                 }
-                if ui.add_enabled(pts.len() > 1, egui::Button::new(tr!("Delete Point"))).on_hover_text(tr!("A sound keeps at least one point")).clicked() {
+                if ui.add_enabled(pts.len() > 1, crate::interface::Action::new(tr!("Delete Point"))).on_hover_text(tr!("A sound keeps at least one point")).clicked() {
                     pts.remove(i);
                     ed.selected = None;
                     changed = Some((tr_noop!("Delete Envelope Point"), false));
                 }
             }
             None => {
-                ui.label(text(Type::Caption, trn!("Click a channel to add a point (up to {max}), drag a point to shape the volume, right-click it to delete it. {n} point.", "Click a channel to add a point (up to {max}), drag a point to shape the volume, right-click it to delete it. {n} points.", pts.len(), max = MAX_ENVELOPE_POINTS)));
+                ui.caption(text(Type::Caption, trn!("Click a channel to add a point (up to {max}), drag a point to shape the volume, right-click it to delete it. {n} point.", "Click a channel to add a point (up to {max}), drag a point to shape the volume, right-click it to delete it. {n} points.", pts.len(), max = MAX_ENVELOPE_POINTS)));
             }
         }
     });
@@ -408,24 +425,26 @@ fn body(app: &mut App, ed: &mut EnvelopeEditor, ui: &mut egui::Ui, t: &Target) {
         let (suffix, speed, decimals) = if ed.frames { (" f", 0.1, 1) } else { (" s", 0.005, 3) };
         with_type(ui, Type::Data, |ui| {
             for (is_in, key, at, lo, hi) in [(true, "in_sec", in_sec, 0.0, (out_sec - gap).max(0.0)), (false, "out_sec", out_sec, in_sec + gap, end.max(in_sec + gap))] {
-                ui.label(text(Type::Label, if is_in { tr!("In") } else { tr!("Out") }));
+                ui.caption(text(Type::Label, if is_in { tr!("In") } else { tr!("Out") }));
                 let mut v = at * unit;
                 let hint = if is_in { tr!("Where in the sound each play starts") } else { tr!("Where in the sound each play ends") };
-                if ui.add(egui::DragValue::new(&mut v).range(lo * unit..=hi * unit).speed(speed).max_decimals(decimals).suffix(suffix)).on_hover_text(hint).named(if is_in { tr!("In point") } else { tr!("Out point") }).changed() {
-                    set_trim(app, ed, key, (v / unit).clamp(lo, hi));
-                }
+                let r = ui.add(crate::interface::Number::new(&mut v).range(lo * unit..=hi * unit).speed(speed).max_decimals(decimals).suffix(suffix)).on_hover_text(hint).named(if is_in { tr!("In point") } else { tr!("Out point") });
+                let label = if key == "in_sec" { tr_noop!("Move In Point") } else { tr_noop!("Move Out Point") };
+                crate::panels::transform_fields(app, &[&r], label, |app| {
+                    app.run("sound.set", json!({"layer": ed.layer.0, "frame": ed.frame, key: (v / unit).clamp(lo, hi)}));
+                });
             }
         });
         let whole = t.part.0 == 0 && t.part.1 == t.sound.frames;
-        if ui.add_enabled(!whole, egui::Button::new(tr!("Whole Sound"))).on_hover_text(tr!("Put the in and out points back at the sound's start and end")).clicked() {
+        if ui.add_enabled(!whole, crate::interface::Action::new(tr!("Whole Sound"))).on_hover_text(tr!("Put the in and out points back at the sound's start and end")).clicked() {
             app.run("sound.set", json!({"layer": ed.layer.0, "frame": ed.frame, "in_sec": null, "out_sec": null}));
         }
         let played = (out_sec - in_sec).max(0.0);
         let length = if ed.frames { format!("{:.1} f", played * unit) } else { format!("{played:.3} s") };
-        ui.label(text(Type::Caption, tr!("One play: {length} of {total}", length = length, total = if ed.frames { format!("{:.1} f", end * unit) } else { format!("{end:.3} s") })));
+        ui.caption(text(Type::Caption, tr!("One play: {length} of {total}", length = length, total = if ed.frames { format!("{:.1} f", end * unit) } else { format!("{end:.3} s") })));
     });
     let span = if ed.frames { let n = (t.heard * f64::from(fps)).round().max(0.0) as u64; trn!("{n} frame", "{n} frames", n) } else { format!("{:.2} s", t.heard) };
-    ui.label(text(Type::Caption, tr!("Heard for {time} ({why}). Presets are shaped over this time; editing one makes it Custom.", time = span, why = heard_reason(&t.fs, t.span, t.rest))));
+    ui.caption(text(Type::Caption, tr!("Heard for {time} ({why}). Presets are shaped over this time; editing one makes it Custom.", time = span, why = heard_reason(&t.fs, t.span, t.rest))));
     if let Some((label, live)) = changed {
         set_points(app, ed, label, &pts, live);
     }

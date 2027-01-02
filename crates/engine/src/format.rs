@@ -336,11 +336,102 @@ pub(crate) fn read_json(path: &std::path::Path) -> Result<String, EngineError> {
     Ok(crate::vfs::read_to_string(path)?)
 }
 
-pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
+/// Refuses a serialized document longer than `limit` bytes. [`read_json`] refuses such a file on
+/// load, so writing one would save a file AniCraft can't open again. The writer does not enforce
+/// the limit itself, so every native write path calls this before it touches the disk.
+pub(crate) fn check_serialized_len(len: u64, limit: u64) -> Result<(), EngineError> {
+    if len <= limit {
+        return Ok(());
+    }
+    Err(EngineError::Format(format!(
+        "the document is {len} bytes, over the {limit}-byte limit for an .anicraft file, so it was not saved and the file on disk is unchanged. \
+         Remove the largest embedded media (images, sounds or video) and save again; Save As to another name keeps the same size, so it won't help"
+    )))
+}
+
+/// What a file's bytes were, as a SHA-256. A document remembers the fingerprint of the file it
+/// was opened or last saved as, so a later save can tell the file was replaced by someone else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Fingerprint(String);
+
+impl Fingerprint {
+    pub fn of(bytes: &[u8]) -> Fingerprint {
+        use sha2::Digest;
+        Fingerprint(format!("{:x}", sha2::Sha256::digest(bytes)))
+    }
+}
+
+/// The fingerprint of the file a save to `path` would replace (a link's target, as [`save`]
+/// writes it), or `None` when there is no file there.
+pub fn fingerprint_at(path: &std::path::Path) -> Result<Option<Fingerprint>, EngineError> {
+    Ok(crate::vfs::sha256_hex(&crate::vfs::resolve_links(path)?)?.map(Fingerprint))
+}
+
+/// What the file at a document's path was when the document last read or wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiskState {
+    /// The file held these bytes.
+    Present(Fingerprint),
+    /// There was no file there.
+    Absent,
+}
+
+/// The state of the file at `path` now.
+pub fn disk_state_at(path: &std::path::Path) -> Result<DiskState, EngineError> {
+    Ok(fingerprint_at(path)?.map_or(DiskState::Absent, DiskState::Present))
+}
+
+/// Refuses, leaving the file as it is, when the file at `path` is no longer in state `known`:
+/// its bytes changed, or a file appeared where there was none. A file that is gone is not a
+/// newer version, so a save may recreate it.
+pub fn check_unchanged(path: &std::path::Path, known: &DiskState) -> Result<(), EngineError> {
+    let now = fingerprint_at(path)?;
+    let unchanged = match (known, &now) {
+        (_, None) => true,
+        (DiskState::Present(known), Some(now)) => known == now,
+        (DiskState::Absent, Some(_)) => false,
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(EngineError::State(format!(
+            "{} changed on disk after it was opened or last saved, so it was not overwritten. Save As keeps this version under another name; reopen the file to take the version on disk.",
+            path.display()
+        )))
+    }
+}
+
+/// [`load`], also returning the fingerprint of the bytes it read.
+pub fn load_fingerprinted(path: &std::path::Path) -> Result<(Document, Fingerprint), EngineError> {
+    let text = read_json(path)?;
+    let fingerprint = Fingerprint::of(text.as_bytes());
+    Ok((from_json(&text)?, fingerprint))
+}
+
+/// Saves `doc` to `path`, returning the fingerprint of what was written. An existing read-only
+/// file is never replaced, and a replacement keeps the permissions of the file it replaces.
+pub fn save(doc: &Document, path: &std::path::Path) -> Result<Fingerprint, EngineError> {
+    save_expecting(doc, path, None)
+}
+
+/// [`save`], which also refuses, leaving `path` as it is, when the file there is no longer in
+/// state `expected` (`None`: no check). The check runs again just before the rename, after the
+/// new file is written, so a change made during the write is caught too.
+pub fn save_expecting(doc: &Document, path: &std::path::Path, expected: Option<&DiskState>) -> Result<Fingerprint, EngineError> {
+    save_expecting_within(doc, path, expected, MAX_FILE_BYTES)
+}
+
+fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Option<&DiskState>, limit: u64) -> Result<Fingerprint, EngineError> {
     let json = to_json(doc)?;
+    check_serialized_len(json.len() as u64, limit)?;
     // Saving through a symlink writes the file it points at and keeps the link: renaming over
     // the link itself would replace it with a regular file and leave its target unchanged.
-    let path = &save_target(path)?;
+    let path = &crate::vfs::resolve_links(path)?;
+    // The rename below would replace a read-only file too (the folder's permissions decide that),
+    // so the refusal is made here, before anything is written, and again at publish.
+    read_only_refusal(path)?;
+    let fingerprint = Fingerprint::of(json.as_bytes());
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is short, unguessable and created exclusively, so a planted file or symlink
     // can't redirect the write and a target with a long name stays within the filesystem's
@@ -348,33 +439,72 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
     crate::vfs::write_new(&tmp, json)?;
-    if let Err(e) = crate::vfs::rename(&tmp, path) {
+    if let Err(e) = publish(&tmp, path, expected) {
         let _ = crate::vfs::remove_file(&tmp);
-        return Err(e.into());
+        return Err(e);
     }
+    Ok(fingerprint)
+}
+
+/// The permissions of the file at `path` (if there is one), refusing when it is read-only.
+fn read_only_refusal(path: &std::path::Path) -> Result<Option<std::fs::Permissions>, EngineError> {
+    let existing = crate::vfs::permissions(path)?;
+    if existing.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(EngineError::State(format!(
+            "{} is read-only, so it was not replaced. Save As keeps this document under another name.",
+            path.display()
+        )));
+    }
+    Ok(existing)
+}
+
+/// Puts the written `tmp` in place of `path`: keeps the replaced file's permissions as they are
+/// now, refuses if it has become read-only, checks that `path` is still `expected`, then renames.
+/// Any error leaves `path` as it was.
+fn publish(tmp: &std::path::Path, path: &std::path::Path, expected: Option<&DiskState>) -> Result<(), EngineError> {
+    if let Some(perms) = read_only_refusal(path)? {
+        crate::vfs::set_permissions(tmp, perms)?;
+    }
+    if let Some(known) = expected {
+        check_unchanged(path, known)?;
+    }
+    crate::vfs::rename(tmp, path)?;
     Ok(())
 }
 
-/// The file a save to `path` replaces: `path` itself, or the file its symlink chain points at
-/// (a relative link resolves beside the link). A link to a file that is not there yet resolves
-/// to that file, so the save creates it and the link then points at the saved document. The
-/// in-memory store has no links, so there `path` stands. Writing the resolved file still goes
-/// through `vfs`, so an agent's automation roots refuse a target outside them.
-fn save_target(path: &std::path::Path) -> Result<std::path::PathBuf, EngineError> {
+
+/// Whether saves to `a` and `b` would replace the same file: each is compared by the file it
+/// resolves to (see [`crate::vfs::resolve_links`]), with `.` and `..` parts and linked folders followed. Only
+/// paths are resolved; no file's contents are read. A file that is gone is compared by its
+/// folder's resolved path, so a save that would recreate it still matches its other spellings.
+pub fn same_save_target(a: &std::path::Path, b: &std::path::Path) -> bool {
+    matches!((save_identity(a), save_identity(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// The path a save to `path` replaces, resolved as far as the file system allows; `None` when
+/// it can't be resolved or the access policy refuses to probe it.
+fn save_identity(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let target = crate::vfs::resolve_links(path).ok()?;
     if crate::vfs::in_memory() {
-        return Ok(path.to_path_buf());
+        return Some(lexical(&target));
     }
-    let mut target = path.to_path_buf();
-    // The same bound the operating system puts on following links: forty traversals, and the
-    // path they land on may still be the file itself.
-    for _ in 0..40 {
-        let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
-        target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
+    crate::access::check(&target, crate::access::Access::Probe).ok()?;
+    crate::access::resolve(&target).ok()
+}
+
+/// `path` with its `.` and `..` parts folded away, without touching the file system.
+fn lexical(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
     }
-    if std::fs::read_link(&target).is_err() {
-        return Ok(target);
-    }
-    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())).into())
+    out
 }
 
 #[cfg(test)]
@@ -382,6 +512,24 @@ mod tests {
     use super::*;
     use anicraft_doc::{Easing, Symbol, SymbolId, evaluate_layer_elements, sample};
     use serde_json::json;
+
+    #[test]
+    fn a_document_at_the_size_limit_saves_and_one_byte_more_is_refused() {
+        assert!(check_serialized_len(100, 100).is_ok());
+        let err = check_serialized_len(101, 100).unwrap_err().to_string();
+        assert!(err.contains("101") && err.contains("100"), "{err}");
+        assert!(err.contains("Save As"), "{err}");
+    }
+
+    #[test]
+    fn an_oversized_save_leaves_the_previous_file_and_writes_nothing() {
+        crate::vfs::use_memory();
+        let path = std::path::Path::new("/recovery-test/kept.anicraft");
+        crate::vfs::write(path, b"previous").unwrap();
+        // A limit no real document fits under, so the check refuses without a large allocation.
+        assert!(save_expecting_within(&Document::default(), path, None, 8).is_err());
+        assert_eq!(crate::vfs::read(path).unwrap(), b"previous");
+    }
 
     #[test]
     fn non_finite_element_transform_still_reopens() {
@@ -421,6 +569,77 @@ mod tests {
         let d = sample::demo();
         let back = from_json(&to_json(&d).unwrap()).unwrap();
         assert_eq!(d, back);
+    }
+
+    #[test]
+    fn saving_over_a_read_only_file_refuses_and_leaves_it_unchanged() {
+        let dir = std::env::temp_dir().join(format!("anicraft-save-readonly-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("walk.anicraft");
+        std::fs::write(&path, "kept").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+        assert!(save(&sample::demo(), &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+        let leftovers = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("anicraft-save-")).count();
+        assert_eq!(leftovers, 0, "no temp file is left behind");
+        // Writable again for cleanup, without making it world-writable on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            // Not Unix, so clearing the read-only flag cannot make it world-writable.
+            #[allow(clippy::permissions_set_readonly_false)]
+            {
+                let mut perms = std::fs::metadata(&path).unwrap().permissions();
+                perms.set_readonly(false);
+                std::fs::set_permissions(&path, perms).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_over_a_writable_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-save-mode-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("walk.anicraft");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save(&sample::demo(), &path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(load(&path).unwrap(), sample::demo());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_replaced_after_it_was_read_is_refused_and_a_missing_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("anicraft-save-changed-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("walk.anicraft");
+        let fingerprint = save(&sample::demo(), &path).unwrap();
+        assert_eq!(fingerprint_at(&path).unwrap(), Some(fingerprint.clone()));
+        let (_, read) = load_fingerprinted(&path).unwrap();
+        assert_eq!(read, fingerprint, "reading and writing agree on the bytes");
+        let known = DiskState::Present(fingerprint);
+        check_unchanged(&path, &known).unwrap();
+
+        std::fs::write(&path, "someone else's version").unwrap();
+        assert!(check_unchanged(&path, &known).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's version", "the newer file is untouched");
+
+        std::fs::remove_file(&path).unwrap();
+        check_unchanged(&path, &known).expect("a deleted file is not a newer version");
+        assert_eq!(disk_state_at(&path).unwrap(), DiskState::Absent);
+        std::fs::write(&path, "created by someone else").unwrap();
+        assert!(check_unchanged(&path, &DiskState::Absent).is_err(), "a file that appeared where there was none is refused");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

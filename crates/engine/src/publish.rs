@@ -9,6 +9,7 @@
 //! run between and inside exports and counts frames for the progress view. One [`Report`] says
 //! what each format wrote, skipped or left out.
 
+use crate::cmds_file::sequence_files;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::Document;
@@ -166,13 +167,13 @@ pub struct Step {
     pub format: PublishFormat,
     pub command: &'static str,
     pub params: Value,
-    /// The files (or, for a sequence, the folder) it writes.
+    /// The outputs as the settings name them: the files, or for a sequence its folder.
     pub outputs: Vec<PathBuf>,
+    /// The files it writes, one each: `outputs`, or for a sequence every frame's file.
+    pub files: Vec<PathBuf>,
     /// The scene the export runs in (one-frame formats), and frames it makes (0: not counted).
     pub scene: usize,
     pub frames: u64,
-    /// The number in a sequence's first file name (`frame_00001` is 1).
-    pub first: u64,
     /// Why it won't run here, when it won't.
     pub skip: Option<String>,
 }
@@ -189,6 +190,13 @@ fn range_params(p: &mut Map<String, Value>, r: FrameRange, last: u32) -> u64 {
     u64::from(to.saturating_sub(from)) + 1
 }
 
+/// What an earlier format of a publish writes: a file, or the folder of a sequence.
+#[derive(Clone, Copy)]
+struct Claim {
+    format: PublishFormat,
+    folder: bool,
+}
+
 /// The steps Publish runs for `doc` saved at `path`: the formats that are on (or `only`), in
 /// order, or why it can't run (an output that isn't one, two formats writing the same file).
 pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>) -> std::result::Result<Vec<Step>, String> {
@@ -200,18 +208,25 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
     };
     let last = doc.frame_count().saturating_sub(1);
     let mut steps: Vec<Step> = Vec::new();
+    // The files earlier formats write, by name and by identity, for the clash check below.
+    let mut seen_names: std::collections::HashMap<String, Claim> = std::collections::HashMap::new();
+    let mut seen_files: std::collections::HashMap<crate::vfs::IdentityKey, Claim> = std::collections::HashMap::new();
     for f in formats {
         let rel = resolve(f, prof.target(f).1, &name).map_err(|e| format!("{}: {e}", f.label()))?;
         let out = dir.join(&rel);
         let path_s = out.display().to_string();
         let mut p = Map::new();
         let (mut scene, mut skip) = (0, None);
-        let first = match f {
-            PublishFormat::PngSequence => prof.png_sequence.range.from,
-            PublishFormat::JpegSequence => prof.jpeg_sequence.range.from,
+        // A sequence's frames, each file named (its output is the folder they go in).
+        let sequence = match f {
+            PublishFormat::PngSequence => Some(&prof.png_sequence.range),
+            PublishFormat::JpegSequence => Some(&prof.jpeg_sequence.range),
             _ => None,
         };
-        let first = u64::from(first.unwrap_or(0).min(last)) + 1;
+        let frame_files = match (sequence, f.frame_extension()) {
+            (Some(r), Some(ext)) => sequence_files(&out, ext, doc.frame_count(), r.from, r.to),
+            _ => Vec::new(),
+        };
         let (command, frames, outputs) = match f {
             PublishFormat::Html => {
                 let h = &prof.html;
@@ -323,92 +338,40 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         p.insert(key.into(), json!(path_s));
         // Publish's own confirmation covers replacing files (`existing`).
         p.insert("confirm".into(), json!(true));
-        let step = Step { format: f, command, params: Value::Object(p), outputs, scene, frames, first, skip };
-        // Two formats writing one file would leave only the second.
-        if let Some(other) = steps.iter().find(|s| s.collides(&step)) {
-            return Err(format!("{} and {} would both use {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
+        let files = if f.is_sequence() { frame_files } else { outputs.clone() };
+        // Two formats writing one file would leave only the second: a sequence's frames are
+        // compared one by one, and its folder is claimed too: another format's file can't be the
+        // folder, but a PNG and a JPEG sequence may share it, as their frames have other names. Names compare as the case-insensitive file systems of Windows and macOS
+        // see them; the same file under two names (a hard link, a linked folder) counts too.
+        // A format that won't run here writes nothing, so it neither clashes nor claims.
+        if skip.is_none() {
+            let folders = if f.is_sequence() { outputs.len() } else { 0 };
+            let claimed: Vec<&PathBuf> = outputs.iter().chain(&files).collect();
+            let identities: Vec<Vec<crate::vfs::IdentityKey>> = claimed.iter().map(|file| crate::vfs::identity_keys(file)).collect();
+            for (i, (file, keys)) in claimed.iter().zip(&identities).enumerate() {
+                let other = seen_names.get(&file.to_string_lossy().to_lowercase()).or_else(|| keys.iter().find_map(|k| seen_files.get(k)));
+                if let Some(Claim { format: other, .. }) = other.filter(|c| !(c.folder && i < folders)) {
+                    let clash = file.strip_prefix(&dir).unwrap_or(file);
+                    return Err(format!("{} and {} would both write {}: give one of them another output name", other.label(), f.label(), clash.display()));
+                }
+            }
+            for (i, (file, keys)) in claimed.iter().zip(identities).enumerate() {
+                let claim = Claim { format: f, folder: i < folders };
+                seen_names.insert(file.to_string_lossy().to_lowercase(), claim);
+                for k in keys {
+                    seen_files.insert(k, claim);
+                }
+            }
         }
-        steps.push(step);
+        steps.push(Step { format: f, command, params: Value::Object(p), outputs, files, scene, frames, skip });
     }
     Ok(steps)
 }
 
-impl Step {
-    /// Whether running both would write one file twice, or a file where the other needs a folder.
-    /// A PNG and a JPEG sequence may share a folder: their frames don't collide.
-    fn collides(&self, other: &Step) -> bool {
-        self.outputs.iter().any(|a| {
-            other.outputs.iter().any(|b| {
-                let same = match (self.format.frame_extension(), other.format.frame_extension()) {
-                    // Two sequences of one format: the same folder, whatever their frames.
-                    (Some(x), Some(y)) => x == y && same_path(a, b),
-                    (Some(_), None) => self.writes(a, b),
-                    (None, _) => other.writes(b, a),
-                };
-                same || self.folders(a).any(|d| other.writes(b, d)) || other.folders(b).any(|d| self.writes(a, d))
-            })
-        })
-    }
-
-    /// Whether writing `output` writes the file `p`: a sequence writes only the frames in its
-    /// range, under the names its export makes.
-    fn writes(&self, output: &Path, p: &Path) -> bool {
-        let Some(ext) = self.format.frame_extension() else { return same_path(output, p) };
-        let number = p.file_name().and_then(|n| crate::vfs::exported_frame_number(&n.to_string_lossy(), ext));
-        p.parent().is_some_and(|d| same_path(d, output)) && number.is_some_and(|n| (self.first..self.first + self.frames).contains(&n))
-    }
-
-    /// The folders `output` needs: a file's, or a sequence's own, and each folder they are in.
-    fn folders<'a>(&self, output: &'a Path) -> std::path::Ancestors<'a> {
-        match self.format.frame_extension() {
-            Some(_) => output.ancestors(),
-            None => output.parent().unwrap_or(Path::new("")).ancestors(),
-        }
-    }
-}
-
-/// What one format writes: a file, or a folder's frames with one extension
-/// (`frame_00001.<ext>` and on). [`Session::published`] records these.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Output {
-    File(PathBuf),
-    Frames { dir: PathBuf, ext: &'static str },
-}
-
-/// Whether `a` and `b` name one file on the case-insensitive file systems of Windows and macOS.
-/// An empty path is never a file.
-fn same_path(a: &Path, b: &Path) -> bool {
-    !a.as_os_str().is_empty() && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-}
-
-/// What `format` writing to `output` (a file, or a sequence's folder) writes. A PNG and a JPEG
-/// sequence may share a folder, and each replaces only its own frames.
-pub fn owned(format: PublishFormat, output: &Path) -> Output {
-    match format.frame_extension() {
-        Some(ext) => Output::Frames { dir: output.to_path_buf(), ext },
-        None => Output::File(output.to_path_buf()),
-    }
-}
-
-/// Files already there that publishing `steps` would replace (a sequence's folder when it holds
-/// exported frames of its format), leaving out those this session published itself.
+/// Files already there that publishing `steps` would replace, leaving out those this session
+/// published itself. Each file the steps write is asked about by name: a folder is never listed.
 pub fn existing(s: &Session, steps: &[Step]) -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    for st in steps.iter().filter(|st| st.skip.is_none()) {
-        for o in &st.outputs {
-            if s.published.contains(&owned(st.format, o)) {
-                continue;
-            }
-            let there = match st.format.frame_extension() {
-                Some(ext) => crate::vfs::holds_frames(o, ext),
-                None => crate::vfs::exists(o),
-            };
-            if there {
-                v.push(o.clone());
-            }
-        }
-    }
-    v
+    steps.iter().filter(|st| st.skip.is_none()).flat_map(|st| st.files.iter()).filter(|f| !s.published.contains(*f) && crate::vfs::probe_exists(f) != Some(false)).cloned().collect()
 }
 
 /// The formats `file.publish` params name, if they name any.
@@ -461,17 +424,29 @@ pub struct Outcome {
     /// The exporter's report of what it approximated or left out (HTML, Lottie), or why the
     /// format was skipped, failed or stopped.
     pub message: String,
+    /// Whether the exporter left artwork out of a frame (`left_out` in its result): the picture
+    /// is partial.
+    pub left_out: bool,
+    /// The exporter's `warning`, when it gave one (artwork left out, see [`crate::left_out`]).
+    pub warning: String,
 }
 
 impl Outcome {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "format": self.format.key(),
             "label": self.format.label(),
             "status": self.status.key(),
             "files": self.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
             "message": self.message,
-        })
+        });
+        if self.left_out {
+            v["left_out"] = json!(true);
+        }
+        if !self.warning.is_empty() {
+            v["warning"] = json!(self.warning);
+        }
+        v
     }
 }
 
@@ -488,23 +463,31 @@ impl Report {
     pub fn files(&self) -> Vec<PathBuf> {
         self.outcomes.iter().flat_map(|o| o.files.iter().cloned()).collect()
     }
-    /// What the session records as published by this run ([`owned`]).
-    pub fn owned(&self) -> Vec<Output> {
-        self.outcomes.iter().flat_map(|o| o.files.iter().map(|f| owned(o.format, f))).collect()
+    /// Whether a format failed or the run was cancelled: the publish did not finish what it was
+    /// asked. Skipped formats don't count (they were off, or can't be made here).
+    pub fn failed(&self) -> bool {
+        self.count(Status::Failed) > 0 || self.count(Status::Cancelled) > 0
     }
     /// One sentence per format with something to say (left out, skipped, failed), in order.
     pub fn summary(&self) -> String {
         self.outcomes
             .iter()
-            .filter(|o| !o.message.is_empty())
-            .map(|o| {
-                let m = o.message.trim_end_matches('.');
-                match o.status {
-                    Status::Published => format!("{}: {m}.", o.format.label()),
-                    Status::Skipped => format!("{} skipped: {m}.", o.format.label()),
-                    Status::Failed => format!("{} failed: {m}.", o.format.label()),
-                    Status::Cancelled => format!("{}: {m}.", o.format.label()),
+            .flat_map(|o| {
+                let label = o.format.label();
+                let mut sentences = Vec::new();
+                if !o.message.is_empty() {
+                    let m = o.message.trim_end_matches('.');
+                    sentences.push(match o.status {
+                        Status::Published => format!("{label}: {m}."),
+                        Status::Skipped => format!("{label} skipped: {m}."),
+                        Status::Failed => format!("{label} failed: {m}."),
+                        Status::Cancelled => format!("{label}: {m}."),
+                    });
                 }
+                if !o.warning.is_empty() && o.warning != o.message {
+                    sentences.push(format!("{label}: {}.", o.warning.trim_end_matches('.')));
+                }
+                sentences
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -560,7 +543,7 @@ impl Publisher {
     }
 
     fn run(&mut self, st: &Step) -> Outcome {
-        let mut out = Outcome { format: st.format, status: Status::Published, files: Vec::new(), message: String::new() };
+        let mut out = Outcome { format: st.format, status: Status::Published, files: Vec::new(), message: String::new(), left_out: false, warning: String::new() };
         if self.control.cancelled() {
             out.status = Status::Cancelled;
             out.message = "not published (cancelled)".into();
@@ -569,6 +552,13 @@ impl Publisher {
         if let Some(why) = &st.skip {
             out.status = Status::Skipped;
             out.message.clone_from(why);
+            return out;
+        }
+        // The format's export is run here, not through `execute`, so the document guard runs
+        // for it too: a format that would write the document fails, the others still run.
+        if let Err(e) = crate::confirm::document_guard(&self.s, st.command, &st.params) {
+            out.status = Status::Failed;
+            out.message = e.to_string();
             return out;
         }
         self.control.begin(st.frames);
@@ -589,8 +579,10 @@ impl Publisher {
         let result = crate::find_command(st.command).ok_or_else(|| EngineError::UnknownCommand(st.command.into())).and_then(|spec| (spec.run)(&mut self.s, &st.params));
         match result {
             Ok(v) => {
-                out.files.clone_from(&st.outputs);
+                out.files.clone_from(&st.files);
                 out.message = v.get("report").and_then(Value::as_str).unwrap_or("").to_string();
+                out.left_out = v.get("left_out").and_then(Value::as_bool).unwrap_or(false);
+                out.warning = v.get("warning").and_then(Value::as_str).unwrap_or("").to_string();
             }
             Err(EngineError::Cancelled) => {
                 out.status = Status::Cancelled;
@@ -623,8 +615,17 @@ fn publish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut job = Publisher::new(s.doc.clone(), s.path.clone(), steps, control);
     job.run_all();
     let report = job.report();
-    s.published.extend(report.owned());
-    Ok(report.to_json())
+    s.published.extend(report.files());
+    let v = report.to_json();
+    if report.failed() {
+        // The caller gets the whole report with the error, so it can show each format's files
+        // and messages, and a script or agent sees the failure.
+        let what = if report.count(Status::Failed) > 0 { "publish failed" } else { "publish was cancelled" };
+        let summary = report.summary();
+        let message = if summary.is_empty() { what.to_string() } else { format!("{what}: {summary}") };
+        return Err(EngineError::PublishFailed { message, report: Box::new(v) });
+    }
+    Ok(v)
 }
 
 // ----- the settings commands -------------------------------------------------------------------

@@ -10,6 +10,7 @@
 //! Only view state lives here. Every document change is an engine command (`draw.path`,
 //! `draw.freehand`, `path.*`), so agents and the CLI draw and edit exactly the same way.
 
+use crate::interface::EditorUi as _;
 use crate::app::{App, Drag, Tool};
 use crate::theme::T;
 use anicraft_engine::cmds_rawsub::{Handle, RawPoints};
@@ -850,17 +851,17 @@ pub fn point_menu(app: &mut App, ui: &mut egui::Ui) -> bool {
     if app.tool != Tool::Subselect || (!raw && selected_anchors(app).is_empty()) {
         return false;
     }
-    if ui.button(tr!("Make Smooth")).clicked() {
+    if ui.action(tr!("Make Smooth")).clicked() {
         if raw { raw_convert(app, true) } else { convert_points(app, true) }
         ui.close();
     }
-    if ui.button(tr!("Make Corner")).clicked() {
+    if ui.action(tr!("Make Corner")).clicked() {
         if raw { raw_convert(app, false) } else { convert_points(app, false) }
         ui.close();
     }
-    ui.separator();
+    ui.rule();
     let label = if raw { trn!("Delete Point", "Delete Points", app.raw_anchors.len()) } else { tr!("Delete Point").to_string() };
-    if ui.button(label).clicked() {
+    if ui.action(label).clicked() {
         if raw { raw_delete(app) } else { delete_points(app) }
         ui.close();
     }
@@ -1104,6 +1105,7 @@ pub fn consume_keys(app: &mut App, ctx: &egui::Context) {
             }
         }
     }
+    let caret_arrows = crate::interface::read_only_text_focused(ctx);
     if app.tool == Tool::Subselect && !app.points.is_empty() {
         if take(Key::Delete) || take(Key::Backspace) {
             delete_points(app);
@@ -1111,7 +1113,7 @@ pub fn consume_keys(app: &mut App, ctx: &egui::Context) {
         if take(Key::Escape) {
             app.points.clear();
         }
-        if let Some(d) = arrow_nudge(ctx, app.view.zoom) {
+        if !caret_arrows && let Some(d) = arrow_nudge(ctx, app.view.zoom) {
             move_points_step(app, d);
         }
     }
@@ -1122,7 +1124,7 @@ pub fn consume_keys(app: &mut App, ctx: &egui::Context) {
         if take(Key::Escape) {
             app.raw_anchors.clear();
         }
-        if let Some(d) = arrow_nudge(ctx, app.view.zoom) {
+        if !caret_arrows && let Some(d) = arrow_nudge(ctx, app.view.zoom) {
             raw_nudge(app, d);
         }
     }

@@ -12,6 +12,7 @@
 //! Which documents are open is the window's state, like zoom and the tool in hand: it isn't in
 //! any document and isn't a command. The CLI and MCP stay one document per session.
 
+use crate::interface::EditorUi as _;
 use crate::a11y;
 use crate::app::{App, Drag, LibraryItem, StageView};
 use crate::autosave::DocSaver;
@@ -376,6 +377,7 @@ fn arrived(app: &mut App) {
     app.new_symbol = None;
     app.stage_cache.forget_document();
     app.frame_picker.forget_document();
+    app.publish.forget_document();
     app.array_panel.discard_draft();
     app.last_revision = 0;
     app.heard = None;
@@ -683,6 +685,46 @@ fn save_shown(app: &mut App) {
     }
 }
 
+/// Per frame, for the documents put aside: collects their finished copies, and schedules their
+/// copies as the shown document's are, so a failed copy is written again while its tab is still
+/// inactive. A new failure is named in the status bar; the tab is not shown. Nothing is
+/// scheduled with autosave off, so the copies stay as they were.
+pub(crate) fn tend_parked(app: &mut App, ctx: &egui::Context, now: web_time::Instant) {
+    let autosave_on = app.prefs.autosave;
+    let mut failures = Vec::new();
+    let mut adopted = Vec::new();
+    let mut awaiting = false;
+    let mut wake: Option<std::time::Duration> = None;
+    for slot in app.tabs.slots.iter_mut() {
+        let Some(p) = slot.parked.as_deref_mut() else { continue };
+        let found = p.saver.absorb(now);
+        if let Some(error) = found.new_failure {
+            failures.push((name_of(slot.untitled, &p.s), error));
+        }
+        adopted.extend(found.adopted);
+        if autosave_on {
+            let due_in = p.saver.schedule(&p.s, &app.prefs, now);
+            wake = match (wake, due_in) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        awaiting |= p.saver.awaiting();
+    }
+    for old in adopted {
+        crate::autosave::drop_adopted(app, &old);
+    }
+    for (name, error) in failures {
+        app.status_err(tr!("Autosave of {name} failed: {error}. Open it and save your work to be safe; AniCraft will keep trying.", name = name, error = error));
+    }
+    if awaiting {
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    if let Some(wake) = wake {
+        ctx.request_repaint_after(wake);
+    }
+}
+
 /// Per frame: moves a close on. Tabs without unsaved changes close at once; one with changes
 /// is shown and asked about; after Save, the flow waits for the save (and its Save As) and
 /// goes on, or stops when the save was cancelled or failed. When every document of a quit is
@@ -927,7 +969,7 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
             let resp = resp.on_hover_text(tip);
             resp.context_menu(|ui| {
                 let item = |ui: &mut egui::Ui, on: bool, label: &str| {
-                    let hit = ui.add_enabled(on, egui::Button::new(label)).clicked();
+                    let hit = ui.add_enabled(on, crate::interface::Action::new(label)).clicked();
                     if hit {
                         ui.close();
                     }
@@ -942,7 +984,7 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
                 if item(ui, true, tr!("Close All")) {
                     acts.push(Act::close_group(&tabs, None));
                 }
-                ui.separator();
+                ui.rule();
                 // Only a file that is somewhere can be shown there.
                 if item(ui, t.path.is_some() && !platform::WEB, platform::reveal_label())
                     && let Some(path) = &t.path

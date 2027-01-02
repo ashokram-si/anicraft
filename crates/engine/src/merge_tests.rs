@@ -919,6 +919,38 @@ fn offset_inset() -> Session {
 }
 
 #[test]
+fn revert_gesture_restores_floating_state() {
+    let mut s = blank();
+    run(&mut s, "draw.rect", json!({"x": 20, "y": 20, "w": 60, "h": 50, "fill": "#cc3333", "stroke": null}));
+    run(&mut s, "draw.rect", json!({"x": 60, "y": 30, "w": 60, "h": 50, "fill": "#3366cc", "stroke": null}));
+    run(&mut s, "element.pick", json!({"x": 30, "y": 30}));
+    let before = s.doc.clone();
+    let undo = s.history().undo_len();
+    assert!(s.floating.is_none());
+
+    // 1. Move + float, then revert: floating must be cleared too.
+    s.begin_gesture("Move");
+    run(&mut s, "element.translate", json!({"dx": 25, "dy": 0}));
+    run(&mut s, "draw.float", json!({}));
+    assert!(s.floating.is_some());
+    s.revert_gesture();
+    s.end_gesture();
+    assert!(s.floating.is_none(), "revert_gesture cleared floating");
+    run(&mut s, "edit.deselect", json!({}));
+    assert_eq!(s.doc, before);
+    assert_eq!(s.history().undo_len(), undo);
+
+    // 2. Float without changing doc/selection, then revert: early-return guard must still restore floating.
+    run(&mut s, "element.pick", json!({"x": 30, "y": 30}));
+    s.begin_gesture("Move");
+    run(&mut s, "draw.float", json!({}));
+    assert!(s.floating.is_some());
+    s.revert_gesture();
+    s.end_gesture();
+    assert!(s.floating.is_none(), "revert_gesture cleared floating even when doc and selection matched");
+}
+
+#[test]
 fn adjoining_fills_survive_a_distant_paint_brush_stroke() {
     let mut s = offset_inset();
     run(&mut s, "draw.brush", json!({"points": [[1, 0.5], [3, 0.5]], "as_stroke": true, "size": 0.2, "color": "#00ff00"}));

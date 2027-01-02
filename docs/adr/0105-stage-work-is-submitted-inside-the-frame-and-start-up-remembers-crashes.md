@@ -106,6 +106,43 @@ way first, and crashed: AniCraft opened every second time.
    for now. The choice in Preferences is not exempt: a choice that crashes must not lock
    AniCraft out.
 
+## Part 3: a freeze after the window is up (#1166)
+
+### Context
+
+Part 2 remembers a crash or hang while the window opens. A freeze after the window is up leaves
+nothing for it to see: on an Intel Mac with an AMD Radeon RX 6800 (macOS 13.7.6), the default
+Metal window with the GPU stage stopped the whole system, with no crash report, and every start
+tried the same way again. The reporter's workaround was OpenGL with the CPU stage.
+
+### Decision
+
+* **A session marks itself while it can freeze the system.** On a Metal window, on an AMD adapter
+  (PCI vendor 0x1002, or a name that says AMD or Radeon), with the GPU stage drawing, the session
+  holds a locked file in the log folder (`graphics-session-<pid>-<time>`) with the window way in
+  it. Other windows and other stages hold none, and a reopened window clears a mark it doesn't
+  need. Screenshot runs never mark.
+* **The lock is the liveness test.** A lock ends with its process, however it ends, so a start
+  that can lock a marker knows its session is over. A marker that is still held belongs to a
+  running session (two instances never take each other's), and an unreadable or oversized marker is
+  ignored. An orderly exit removes the session's own marker: `App::on_exit` outside a stalled-surface
+  reopen, and a normal return from the window. Unsaved work does not keep it; the recovery record
+  decides that. A freeze, a crash or a kill never reaches the exit hook, so the marker stays. A panic
+  that unwinds through the window does not disarm either (`std::thread::panicking` is checked in
+  the hook), and a window that returns an error after it drew counts the failure in its own record
+  (`lost_mid_session`), not in the marker.
+* **A stale marker is a graphics loss for `LOST_STARTS` starts** (ADR 0092's record, its own
+  file: `graphics-frozen`). While it counts, OpenGL goes first (unless `--renderer` asks for a way),
+  and the stage is held back to the CPU. `ANICRAFT_STAGE_RENDERER=gpu` wins over the hold. The
+  preference is not rewritten, and the status bar and the stage's note say the CPU is held back.
+
+### Limits
+
+* It is not confirmed on the reporter's Mac. A freeze with the stage on the CPU, or one that is
+  the window's own Metal drawing before the stage starts, is not covered.
+* A stalled-surface handoff (ADR 0092) leaves its marker for the process that ends. The next normal
+  start then takes the hold once, for the same `LOST_STARTS` starts.
+
 ### Not in this ADR
 
 * A start that hangs inside a driver without crashing still shows nothing until the process is

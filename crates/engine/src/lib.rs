@@ -95,6 +95,7 @@ pub mod publish;
 pub mod vfs;
 pub mod video;
 mod cmds_video;
+pub mod cmds_sequence;
 
 use anicraft_doc::{DisplayList, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, evaluate_scene};
 #[cfg(test)]
@@ -139,6 +140,21 @@ pub enum EngineError {
     /// A running publish was cancelled (ADR 0060).
     #[error("cancelled")]
     Cancelled,
+    /// A publish ran, but a format failed or was cancelled. `report` is the whole report the
+    /// publish made (the same JSON it returns when it succeeds), so the caller still has each
+    /// format's files and messages; `message` says what went wrong.
+    #[error("{message}")]
+    PublishFailed { message: String, report: Box<Value> },
+}
+
+impl EngineError {
+    /// The report of a publish that failed, for the caller to show alongside the error.
+    pub fn report(&self) -> Option<&Value> {
+        match self {
+            EngineError::PublishFailed { report, .. } => Some(report),
+            _ => None,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -227,6 +243,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_symbol_layers::specs());
     v.extend(cmds_audio_keys::specs());
     v.extend(cmds_video::specs());
+    v.extend(cmds_sequence::specs());
     v.extend(cmds_actions::specs());
     v.extend(cmds_script::specs());
     v.extend(cmds_macro::specs());
@@ -269,7 +286,7 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear", "file.import_video", "file.import_image_sequence"];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
@@ -447,6 +464,10 @@ pub struct Session {
     pub state: StateId,
     saved_state: Option<StateId>,
     pub path: Option<PathBuf>,
+    /// The state of the file at `path` as this session last read or wrote it, or `None` when
+    /// that is not known. A save to that path refuses while the file differs (see
+    /// [`format::check_unchanged`]).
+    pub(crate) disk_state: Option<format::DiskState>,
     /// The Animate file (`.fla`, `.xfl` or XFL folder) this untitled document was imported from
     /// (ADR 0009). It names the document until it is saved, but is never written to: `path`
     /// stays `None`, so Save asks for a new `.anicraft` name.
@@ -509,12 +530,13 @@ pub struct Session {
     /// An import the editor prepared on another thread (ADR 0116): `file.import_video` asked
     /// for the same thing takes it instead of decoding again. Never in the document.
     pub staged_video: Option<video::Prepared>,
+    /// An image sequence the editor read on another thread, for `file.import_image_sequence`.
+    pub staged_sequence: Option<cmds_sequence::Prepared>,
     /// A Brush stroke's outline the editor traced on another thread (ADR 0129): `draw.brush`
     /// asked for the same stroke takes it instead of tracing again. Never in the document.
     pub staged_stroke: Option<cmds_brush::PreparedStroke>,
-    /// What this session's publishes wrote, as [`publish::owned`] names it (a file, or a
-    /// sequence's frames of one format): publishing again replaces them without asking.
-    pub published: std::collections::BTreeSet<publish::Output>,
+    /// Files this session's publishes wrote: publishing again replaces them without asking.
+    pub published: std::collections::BTreeSet<PathBuf>,
     /// The files opened and saved last, and pinned favourites (ADR 0059). They belong to the
     /// session, not the document: they survive New and Open. The desktop app keeps them in its
     /// preferences.
@@ -628,6 +650,7 @@ impl Session {
             state,
             saved_state: Some(state),
             path: None,
+            disk_state: None,
             imported: None,
             style: ToolStyle::default(),
             aids: ViewAids::default(),
@@ -657,6 +680,7 @@ impl Session {
             picture_cache: RefCell::new(None),
             job: None,
             staged_video: None,
+            staged_sequence: None,
             staged_stroke: None,
             published: std::collections::BTreeSet::new(),
             recent: cmds_recent::RecentFiles::default(),
@@ -790,7 +814,25 @@ impl Session {
         self.style = style;
         self.revision = rev + 1;
         self.path = path;
+        // The new document has no file yet, or its caller sets the fingerprint of the file it
+        // read: never the previous document's.
+        self.disk_state = None;
         self.history.budget_bytes = budget;
+    }
+
+    /// Records that the file at `path` holds `fingerprint`, as the caller read it (see
+    /// [`format::load_fingerprinted`]): a Save to `path` then refuses once the file changes.
+    pub fn set_disk_fingerprint(&mut self, fingerprint: format::Fingerprint) {
+        self.disk_state = Some(format::DiskState::Present(fingerprint));
+    }
+
+    /// The file at `path` as this session last read or wrote it, when it held one: the baseline
+    /// a recovery copy records. `None` when the baseline is unknown or the file was absent.
+    pub fn original_fingerprint(&self) -> Option<format::Fingerprint> {
+        match &self.disk_state {
+            Some(format::DiskState::Present(fingerprint)) => Some(fingerprint.clone()),
+            Some(format::DiskState::Absent) | None => None,
+        }
     }
 
     /// Drops what the session keeps only to draw faster (its display list and the picture of an
@@ -841,6 +883,9 @@ impl Session {
         // An agent's command names files inside its automation roots only (ADR 0124); checked
         // first, so neither the confirmation below nor the command looks at a refused file.
         access::check_params(id, params).map_err(EngineError::State)?;
+        // An export never replaces the document it was made from, confirmed or not; a bad sprite
+        // sheet destination is refused here, before anything asks about it (ADR 0004).
+        confirm::document_guard(self, id, params)?;
         // Irreversible loss (unsaved work, files on disk) needs explicit consent, whoever asks.
         if let Some(c) = self.confirmation(id, params)
             && c.irreversible
@@ -1074,6 +1119,8 @@ impl Session {
             return Ok(result);
         }
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // A saved command's or plug-in's export is held to the same rule as any other (ADR 0004).
+        confirm::document_guard(self, id, params)?;
         if let Some(c) = self.confirmation(id, params)
             && c.irreversible
         {
@@ -1133,10 +1180,10 @@ impl Session {
             self.provisional = None;
         }
         let Some(g) = &self.gesture else { return };
-        if g.doc == self.doc && g.selection == self.selection {
+        if g.doc == self.doc && g.selection == self.selection && g.floating == self.floating {
             return;
         }
-        let back = Snapshot { label: String::new(), doc: g.doc.clone(), state: g.state, scene: g.scene, editing: g.editing.clone(), frame: g.frame, layer: g.layer, selection: g.selection.clone(), floating: self.floating.clone(), bytes: 0, commands: None };
+        let back = Snapshot { label: String::new(), doc: g.doc.clone(), state: g.state, scene: g.scene, editing: g.editing.clone(), frame: g.frame, layer: g.layer, selection: g.selection.clone(), floating: g.floating.clone(), bytes: 0, commands: None };
         self.rec.truncate(self.gesture_rec);
         self.restore(back);
         self.revision += 1;
@@ -1538,6 +1585,9 @@ mod tests;
 mod access_tests;
 
 #[cfg(test)]
+mod destination_tests;
+
+#[cfg(test)]
 mod parenting_tests;
 
 #[cfg(test)]
@@ -1574,6 +1624,8 @@ mod video_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod mp4_tests;
+#[cfg(test)]
+mod sequence_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]

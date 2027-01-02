@@ -5,6 +5,7 @@
 //! the last. Drag one with the Selection tools to place it (it snaps to the nearest edge,
 //! live); right-click it to remove it.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::theme::{T, Type, font};
 use anicraft_engine::doc::{HintSide, hint_letter, placed_on};
@@ -68,14 +69,14 @@ pub fn draw(painter: &Painter, markers: &[Marker], to_screen: impl Fn(Vec2) -> P
 /// The right-click menu over a marker; false when the click wasn't on one.
 pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
     let Some(i) = app.hint_menu else { return false };
-    if ui.button(tr!("Remove Hint {letter}", letter = hint_letter(i))).clicked() {
+    if ui.action(tr!("Remove Hint {letter}", letter = hint_letter(i))).clicked() {
         if app.run("tween.remove_hint", json!({"hint": i})).is_some() {
             app.status_ok(tr!("Removed shape hint {letter}. {undo} to undo.", letter = hint_letter(i), undo = app.undo_key()));
         }
         ui.close();
     }
     crate::menus::cmd_item(app, ui, "tween.clear_hints");
-    ui.separator();
+    ui.rule();
     crate::menus::cmd_item(app, ui, "tween.add_hint");
     true
 }

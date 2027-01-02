@@ -7,6 +7,7 @@
 //! copy, cut and paste, each on every keyframe the selection is on. Inside a symbol open in place
 //! both work on the symbol's own timeline.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::{App, Drag};
 use crate::prefs::{ONION_REACH_MAX, OnionPrefs};
@@ -118,63 +119,63 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
     let o = app.onion;
     let key = app.keymap.primary("view.onion").unwrap_or("").to_string();
     let mut ghosts = o.ghosts;
-    if ui.checkbox(&mut ghosts, a11y_key(tr!("Onion Skin"), &key)).changed() {
+    if ui.check(&mut ghosts, a11y_key(tr!("Onion Skin"), &key)).changed() {
         toggle_ghosts(app);
     }
     ui.horizontal(|ui| {
         for n in PRESETS {
-            if ui.button(tr!("Onion {n}", n = n)).on_hover_text(trn!("{n} frame before and after the playhead", "{n} frames before and after the playhead", n as usize)).clicked() {
+            if ui.action(tr!("Onion {n}", n = n)).on_hover_text(trn!("{n} frame before and after the playhead", "{n} frames before and after the playhead", n as usize)).clicked() {
                 change(app, &ctx, |o, _| {
                     o.preset(n);
                     o.ghosts = true;
                 });
             }
         }
-        if ui.button(tr!("Onion All")).on_hover_text(tr!("Every frame of the timeline")).clicked() {
+        if ui.action(tr!("Onion All")).on_hover_text(tr!("Every frame of the timeline")).clicked() {
             change(app, &ctx, |o, _| {
                 o.all();
                 o.ghosts = true;
             });
         }
     });
-    ui.separator();
+    ui.rule();
     let mut multi = o.edit_multiple;
-    if ui.checkbox(&mut multi, tr!("Edit Multiple Frames")).on_hover_text(tr!("Show the keyframes between the markers at full strength, and select and move their artwork together")).changed() {
+    if ui.check(&mut multi, tr!("Edit Multiple Frames")).on_hover_text(tr!("Show the keyframes between the markers at full strength, and select and move their artwork together")).changed() {
         toggle_edit_multiple(app);
     }
     let mut outlines = o.outlines;
-    if ui.checkbox(&mut outlines, tr!("Outlines")).on_hover_text(tr!("Draw onion frames as outlines only")).changed() {
+    if ui.check(&mut outlines, tr!("Outlines")).on_hover_text(tr!("Draw onion frames as outlines only")).changed() {
         change(app, &ctx, |o, _| o.outlines = outlines);
     }
     let mut keys = o.keyframes_only;
-    if ui.checkbox(&mut keys, tr!("Keyframes Only")).on_hover_text(tr!("Onion-skin only the frames where a keyframe starts")).changed() {
+    if ui.check(&mut keys, tr!("Keyframes Only")).on_hover_text(tr!("Onion-skin only the frames where a keyframe starts")).changed() {
         change(app, &ctx, |o, _| o.keyframes_only = keys);
     }
-    ui.separator();
-    ui.label(text(Type::Caption, tr!("Markers")));
+    ui.rule();
+    ui.caption(text(Type::Caption, tr!("Markers")));
     let mut always = app.prefs.onion.always_markers;
-    if ui.checkbox(&mut always, tr!("Always Show Markers")).on_hover_text(tr!("Show the markers on the frame ruler even when onion skin is off")).changed() {
+    if ui.check(&mut always, tr!("Always Show Markers")).on_hover_text(tr!("Show the markers on the frame ruler even when onion skin is off")).changed() {
         change(app, &ctx, |_, p| p.always_markers = always);
     }
     let mut anchored = o.anchored();
-    if ui.checkbox(&mut anchored, tr!("Anchor Markers")).on_hover_text(tr!("Keep the markers on their frames instead of moving them with the playhead")).changed() {
+    if ui.check(&mut anchored, tr!("Anchor Markers")).on_hover_text(tr!("Keep the markers on their frames instead of moving them with the playhead")).changed() {
         let (f, n) = (app.s.frame, app.s.frame_count());
         change(app, &ctx, |o, _| o.set_anchored(anchored, f, n));
     }
-    ui.separator();
-    ui.label(text(Type::Caption, tr!("Colour")));
+    ui.rule();
+    ui.caption(text(Type::Caption, tr!("Colour")));
     let mut tint = o.tint;
-    if ui.checkbox(&mut tint, tr!("Tint")).on_hover_text(tr!("Tint frames before the playhead and after it in their colours; off, they keep their own colours")).changed() {
+    if ui.check(&mut tint, tr!("Tint")).on_hover_text(tr!("Tint frames before the playhead and after it in their colours; off, they keep their own colours")).changed() {
         change(app, &ctx, |o, _| o.tint = tint);
     }
     let mut fade = o.fade;
-    if ui.checkbox(&mut fade, tr!("Fade by Distance")).on_hover_text(tr!("Frames farther from the playhead are fainter")).changed() {
+    if ui.check(&mut fade, tr!("Fade by Distance")).on_hover_text(tr!("Frames farther from the playhead are fainter")).changed() {
         change(app, &ctx, |o, _| o.fade = fade);
     }
     ui.horizontal(|ui| {
         for past in [true, false] {
             let name = if past { tr!("Before colour") } else { tr!("After colour") };
-            ui.label(text(Type::Body, if past { tr!("Before") } else { tr!("After") }));
+            ui.caption(text(Type::Body, if past { tr!("Before") } else { tr!("After") }));
             let [r0, g0, b0, _] = to_color32(if past { o.past } else { o.future }).to_srgba_unmultiplied();
             let mut px = [r0, g0, b0];
             let r = crate::colour::button(ui, &mut px).named(name).on_hover_text(if past { tr!("Colour of the frames before the playhead") } else { tr!("Colour of the frames after the playhead") });
@@ -193,7 +194,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let custom = app.prefs.onion.past.is_some() || app.prefs.onion.future.is_some();
-        if ui.add_enabled(custom, egui::Button::new(tr!("Reset"))).on_hover_text(tr!("Back to the theme's colours")).clicked() {
+        if ui.add_enabled(custom, crate::interface::Action::new(tr!("Reset"))).on_hover_text(tr!("Back to the theme's colours")).clicked() {
             change(app, &ctx, |o, p| {
                 p.past = None;
                 p.future = None;
@@ -227,7 +228,10 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui) {
     if std::mem::take(&mut app.onion_ui.open_menu) {
         egui::Popup::open_id(ui.ctx(), egui::Id::unique(MENU_ID));
     }
-    let shown = egui::Popup::menu(&resp).id(egui::Id::unique(MENU_ID)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    let shown = egui::Popup::menu(&resp)
+        .id(egui::Id::unique(MENU_ID))
+        .close_behavior(crate::interface::popup_close_behavior(ui.ctx(), egui::PopupCloseBehavior::CloseOnClickOutside))
+        .show(|ui| {
         ui.set_min_width(230.0);
         menu(app, ui);
     });
@@ -536,24 +540,26 @@ pub fn context_menu(app: &mut App, ui: &mut egui::Ui) {
         crate::menus::cmd_item(app, ui, id);
     }
     if selected {
-        ui.separator();
-        ui.menu_button(tr!("Transform"), |ui| {
+        ui.rule();
+        // Craft submenu rows on egui's menu stack, matching the selection menu's Transform and Align (stage.rs) for
+        // hover, arrow-key navigation and close-on-pick behaviour.
+        ui.submenu(tr!("Transform"), |ui| {
             for id in ["modify.rotate_cw", "modify.rotate_ccw", "modify.flip_h", "modify.flip_v"] {
                 crate::menus::cmd_item(app, ui, id);
             }
         });
-        ui.menu_button(tr!("Align"), |ui| {
+        ui.submenu(tr!("Align"), |ui| {
             for id in ["align.left", "align.hcenter", "align.right", "align.top", "align.vcenter", "align.bottom"] {
                 crate::menus::cmd_item(app, ui, id);
             }
         });
     }
-    ui.separator();
+    ui.rule();
     for id in ["edit.undo", "edit.redo"] {
         crate::menus::cmd_item(app, ui, id);
     }
     if !selected {
-        ui.separator();
+        ui.rule();
         crate::menus::cmd_item(app, ui, "doc.set_stage");
     }
 }

@@ -10,6 +10,7 @@
 //! (`web::BrowserSaver`, the same calls), and which tabs are still open is known a moment after
 //! start, so the Recover window comes up then.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::prefs::Prefs;
@@ -49,6 +50,15 @@ pub struct DocSaver {
     /// A restored copy of another session, removed once this session holds the work.
     adopt: Option<String>,
     failed: bool,
+}
+
+/// What [`DocSaver::absorb`] found among the finished jobs.
+#[derive(Default)]
+pub struct Absorbed {
+    /// The error of a failure that starts a run of failures: shown once, not per retry.
+    pub new_failure: Option<String>,
+    /// Restored copies of other sessions that a written copy of this document replaced.
+    pub adopted: Vec<String>,
 }
 
 /// Autosave state of the running app.
@@ -193,7 +203,7 @@ impl DocSaver {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn graphics_checkpoint(&self, s: &anicraft_engine::Session) -> Option<recovery::Checkpoint> {
-        self.saver.as_ref()?.checkpoint(s.committed_document().0, s.path.as_deref())
+        self.saver.as_ref()?.checkpoint(s.committed_document().0, s.path.as_deref(), s.original_fingerprint())
     }
 
     /// Writes a copy of unsaved work now, without waiting for the interval (the graphics driver
@@ -205,7 +215,7 @@ impl DocSaver {
         if !s.is_dirty() || self.written == Some(state) {
             return false;
         }
-        self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref()));
+        self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref(), s.original_fingerprint()));
         self.has_copy = true;
         self.written = Some(state);
         self.rev_at_copy = s.revision;
@@ -214,13 +224,98 @@ impl DocSaver {
         true
     }
 
+    /// Whether a queued copy's outcome is not in yet: the caller asks to wake again, so a covered
+    /// window still collects it.
+    pub fn awaiting(&self) -> bool {
+        self.outstanding.is_some()
+    }
+
+    /// Applies the finished jobs of this document's writer. A written copy becomes the newest
+    /// (and a restored copy it replaces is returned to be removed); a failed one is no copy, so
+    /// `written` is cleared and the next [`DocSaver::schedule`] writes it again, once the
+    /// interval has run out. Only the first failure of a run is reported.
+    pub fn absorb(&mut self, now: web_time::Instant) -> Absorbed {
+        let mut out = Absorbed::default();
+        let outcomes = self.saver.as_ref().map(Autosaver::poll).unwrap_or_default();
+        for o in outcomes {
+            let tag = match &o {
+                Outcome::Written { tag, .. } | Outcome::Cleared { tag } | Outcome::Failed { tag, .. } => *tag,
+            };
+            if self.outstanding.is_some_and(|outstanding| tag >= outstanding) {
+                self.outstanding = None;
+            }
+            match o {
+                Outcome::Written { .. } => {
+                    self.last_copy_at = Some(now);
+                    self.failed = false;
+                    out.adopted.extend(self.adopt.take());
+                }
+                Outcome::Failed { error, .. } => {
+                    if !self.failed {
+                        out.new_failure = Some(error);
+                    }
+                    self.failed = true;
+                    self.written = None;
+                    self.dirty_since = Some(now);
+                    // `due_now` stands: a failure from a write queued before a restore must
+                    // not make the restored copy wait out the interval. The write it makes
+                    // due clears the flag when it is queued.
+                }
+                Outcome::Cleared { .. } => {}
+            }
+        }
+        out
+    }
+
+    /// Starts, clears or waits for this document's copy, once per frame: clears it when the work
+    /// is saved or autosave is off, writes it when it is due, and otherwise returns how long until
+    /// it falls due (`None` when there is nothing to wait for).
+    pub fn schedule(&mut self, s: &anicraft_engine::Session, p: &Prefs, now: web_time::Instant) -> Option<std::time::Duration> {
+        let saver = self.saver.as_mut()?;
+        let (doc, state) = s.committed_document();
+        if !p.autosave || !s.is_dirty() {
+            // Nothing to protect (saved, back at the saved state, a new document) or autosave off.
+            if self.has_copy {
+                self.outstanding = Some(saver.clear());
+                self.has_copy = false;
+                self.last_copy_at = None;
+            }
+            self.written = p.autosave.then_some(state);
+            self.rev_at_copy = s.revision;
+            self.dirty_since = None;
+            self.due_now = false;
+            return None;
+        }
+        if self.written == Some(state) {
+            return None;
+        }
+        let since = *self.dirty_since.get_or_insert(now);
+        let unsaved_for = now.saturating_duration_since(since).as_secs_f64();
+        let changes = s.revision.saturating_sub(self.rev_at_copy);
+        if self.due_now || due(unsaved_for, changes, s.in_gesture(), p) {
+            // An `Arc` snapshot: O(1) here; serializing and writing happen on the worker.
+            self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref(), s.original_fingerprint()));
+            self.has_copy = true;
+            self.written = Some(state);
+            self.rev_at_copy = s.revision;
+            self.dirty_since = None;
+            self.due_now = false;
+            None
+        } else {
+            // egui repaints on input only: wake up when the interval runs out. While the window
+            // is covered that wake-up runs the app's logic without painting (`App::logic`), so
+            // the copy is still written on time.
+            Some(std::time::Duration::from_secs_f64((f64::from(p.autosave_secs) - unsaved_for).max(0.05)))
+        }
+    }
+
     /// Ends the document's session: a clean end (saved, closed, or the user chose Don't Save)
     /// removes its copy; anything else (unsaved work the user didn't decide about) is written
     /// one last time for the next start.
     pub fn finish(&mut self, s: &anicraft_engine::Session, clean: bool) {
         if let Some(saver) = self.saver.take() {
             let keep = !clean && s.is_dirty();
-            saver.finish(keep.then(|| (s.committed_document().0.clone(), s.path.clone())));
+            saver.finish(keep.then(|| (s.committed_document().0.clone(), s.path.clone(), s.original_fingerprint())));
         }
     }
 
@@ -233,7 +328,7 @@ impl DocSaver {
 }
 
 /// Removes another session's copy once this one holds its work (the user chose Restore).
-fn drop_adopted(app: &mut App, old: &str) {
+pub(crate) fn drop_adopted(app: &mut App, old: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = &app;
@@ -322,37 +417,17 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     // Wall clock, not frame time: while the window is covered no frame runs, frame time
     // stands still, and a copy that falls due then must still be written (#1096).
     let now = web_time::Instant::now();
-    let outcomes = app.recovery.doc.saver.as_ref().map(Autosaver::poll).unwrap_or_default();
-    for o in outcomes {
-        let tag = match &o {
-            Outcome::Written { tag, .. } | Outcome::Cleared { tag } | Outcome::Failed { tag, .. } => *tag,
-        };
-        if app.recovery.doc.outstanding.is_some_and(|outstanding| tag >= outstanding) {
-            app.recovery.doc.outstanding = None;
-        }
-        match o {
-            Outcome::Written { .. } => {
-                app.recovery.doc.last_copy_at = Some(now);
-                app.recovery.doc.failed = false;
-                if let Some(old) = app.recovery.doc.adopt.take() {
-                    drop_adopted(app, &old);
-                }
-            }
-            Outcome::Failed { error, .. } => {
-                if !app.recovery.doc.failed {
-                    app.status_err(tr!("Autosave failed: {error}. Save your work to be safe; AniCraft will keep trying.", error = error));
-                }
-                app.recovery.doc.failed = true;
-                app.recovery.doc.written = None;
-                app.recovery.doc.dirty_since = Some(now);
-                // `due_now` stands: a failure from a write queued before a restore must
-                // not make the restored copy wait out the interval. The write it makes
-                // due clears the flag when it is queued.
-            }
-            Outcome::Cleared { .. } => {}
-        }
+    let found = app.recovery.doc.absorb(now);
+    for old in found.adopted {
+        drop_adopted(app, &old);
     }
-    if app.recovery.doc.outstanding.is_some() {
+    if let Some(error) = found.new_failure {
+        app.status_err(tr!("Autosave failed: {error}. Save your work to be safe; AniCraft will keep trying.", error = error));
+    }
+    // The documents put aside are looked after the same way, so a failed copy of one is
+    // written again while its tab is inactive (`tabs::tend_parked`).
+    crate::tabs::tend_parked(app, ctx, now);
+    if app.recovery.doc.awaiting() {
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
     // A stuck-surface checkpoint already includes deferred ink. Closing frames can still
@@ -361,44 +436,12 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     if app.reopen_after_surface_stall.is_some() {
         return;
     }
-    let r = &mut app.recovery.doc;
-    let (doc, state) = app.s.committed_document();
-    let Some(saver) = &mut r.saver else { return };
-    if !app.prefs.autosave || !app.s.is_dirty() {
-        // Nothing to protect (saved, back at the saved state, a new document) or autosave off.
-        if r.has_copy {
-            r.outstanding = Some(saver.clear());
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
-            r.has_copy = false;
-            r.last_copy_at = None;
-        }
-        r.written = app.prefs.autosave.then_some(state);
-        r.rev_at_copy = app.s.revision;
-        r.dirty_since = None;
-        r.due_now = false;
-        return;
-    }
-    if r.written == Some(state) {
-        return;
-    }
-    let since = *r.dirty_since.get_or_insert(now);
-    let unsaved_for = now.saturating_duration_since(since).as_secs_f64();
-    let changes = app.s.revision.saturating_sub(r.rev_at_copy);
-    if r.due_now || due(unsaved_for, changes, app.s.in_gesture(), &app.prefs) {
-        // An `Arc` snapshot: O(1) here; serializing and writing happen on the worker.
-        r.outstanding = Some(saver.write(doc.clone(), app.s.path.as_deref()));
+    let wake = app.recovery.doc.schedule(&app.s, &app.prefs, now);
+    if app.recovery.doc.awaiting() {
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        r.has_copy = true;
-        r.written = Some(state);
-        r.rev_at_copy = app.s.revision;
-        r.dirty_since = None;
-        r.due_now = false;
-    } else {
-        // egui repaints on input only: wake up when the interval runs out. While the window
-        // is covered that wake-up runs the app's logic without painting (`App::logic`), so
-        // the copy is still written on time.
-        let left = (f64::from(app.prefs.autosave_secs) - unsaved_for).max(0.05);
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    if let Some(wake) = wake {
+        ctx.request_repaint_after(wake);
     }
 }
 
@@ -432,6 +475,7 @@ pub fn sample_entries() -> Vec<Entry> {
         document: PathBuf::new(),
         meta: recovery::RecoveryMeta { name: name.into(), original: original.map(PathBuf::from), saved_at: now.saturating_sub(age), frames, scenes, ..Default::default() },
         bytes: 0,
+        original_newer: false,
     };
     let walk = if crate::platform::OS == crate::platform::Os::Windows { "C:\\Users\\you\\Documents\\walk-cycle.anicraft" } else { "/home/you/Documents/walk-cycle.anicraft" };
     // i18n-exempt: document names, as the engine records them
@@ -475,65 +519,65 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 "AniCraft didn't close properly last time. These documents had changes that weren't saved:",
                 n
             );
-            ui.label(text(Type::Body, lead).color(T.text_dim));
+            ui.caption(text(Type::Body, lead).color(T.text_dim));
             ui.add_space(8.0);
             for e in &app.recovery.found {
                 egui::Frame::NONE.fill(T.panel_alt).corner_radius(T.radius_menu).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(text(Type::Body, e.meta.name.clone()).strong());
+                            ui.caption(text(Type::Body, e.meta.name.clone()).strong());
                             let when = ago(now.saturating_sub(e.meta.saved_at));
                             let detail = if e.meta.scenes > 1 {
                                 trn!("Autosaved {when} · {n} frame · {scenes} scenes", "Autosaved {when} · {n} frames · {scenes} scenes", e.meta.frames, when = when, scenes = e.meta.scenes)
                             } else {
                                 trn!("Autosaved {when} · {n} frame", "Autosaved {when} · {n} frames", e.meta.frames, when = when)
                             };
-                            ui.label(text(Type::Caption, detail));
+                            ui.caption(text(Type::Caption, detail));
                             match &e.meta.original {
                                 Some(o) => {
-                                    ui.label(text(Type::Path, o.display().to_string()).color(T.text_faint));
+                                    ui.selectable_caption(Type::Path, o.display().to_string(), crate::interface::TextTone::Faint);
                                 }
                                 None => {
-                                    ui.label(text(Type::Caption, tr!("Never saved")));
+                                    ui.caption(text(Type::Caption, tr!("Never saved")));
                                 }
                             }
                             if e.original_is_newer() {
-                                ui.label(text(Type::Caption, tr!("The file was saved after this copy, so it opens as a new document and Save asks for a name.")).color(T.error));
+                                ui.caption(text(Type::Caption, tr!("The file was saved after this copy, so it opens as a new document and Save asks for a name.")).color(T.error));
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if confirm.as_deref() == Some(e.session.as_str()) {
-                                let discard = egui::Button::new(text(Type::Body, tr!("Discard")).color(T.on_fill).strong()).fill(T.danger).min_size(btn);
+                                let discard = crate::interface::Action::new(text(Type::Body, tr!("Discard")).color(T.on_fill).strong()).fill(T.danger).min_size(btn);
                                 if ui.add(discard).clicked() {
                                     act = Some(Act::Discard(e.session.clone()));
                                 }
-                                if ui.add(egui::Button::new(tr!("Keep")).min_size(btn)).clicked() {
+                                if ui.add(crate::interface::Action::new(tr!("Keep")).min_size(btn)).clicked() {
                                     act = Some(Act::KeepIt);
                                 }
                             } else {
-                                let restore = egui::Button::new(text(Type::Body, tr!("Restore")).color(T.on_fill).strong()).fill(T.accent).min_size(btn);
+                                let restore = crate::interface::Action::new(text(Type::Body, tr!("Restore")).color(T.on_fill).strong()).fill(T.accent).min_size(btn);
                                 if ui.add(restore).named(&tr!("Restore {name}", name = e.meta.name)).on_hover_text(tr!("Open it as unsaved work")).clicked() {
                                     act = Some(Act::Restore(e.session.clone()));
                                 }
-                                if ui.add(egui::Button::new(tr!("Discard…")).min_size(btn)).named(&tr!("Discard {name}…", name = e.meta.name)).on_hover_text(tr!("Delete this autosaved copy")).clicked() {
+                                if ui.add(crate::interface::Action::new(tr!("Discard…")).min_size(btn)).named(&tr!("Discard {name}…", name = e.meta.name)).on_hover_text(tr!("Delete this autosaved copy")).clicked() {
                                     act = Some(Act::AskDiscard(e.session.clone()));
                                 }
                             }
                         });
                     });
                     if confirm.as_deref() == Some(e.session.as_str()) {
-                        ui.label(text(Type::Caption, tr!("Discarding deletes this work for good. This cannot be undone.")).color(T.error));
+                        ui.caption(text(Type::Caption, tr!("Discarding deletes this work for good. This cannot be undone.")).color(T.error));
                     }
                 });
                 ui.add_space(6.0);
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(tr!("Later")).min_size(btn)).clicked() {
+                if ui.add(crate::interface::Action::new(tr!("Later")).min_size(btn)).clicked() {
                     act = Some(Act::Later);
                 }
-                ui.label(text(Type::Caption, tr!("Later keeps them: File › Recover Autosaved Documents… brings this back.")));
+                ui.caption(text(Type::Caption, tr!("Later keeps them: File › Recover Autosaved Documents… brings this back.")));
             });
         });
     crate::a11y::name_title_bar(&shown, title);

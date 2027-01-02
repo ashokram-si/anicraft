@@ -41,6 +41,13 @@ pub trait Output {
     fn now(&self) -> f64;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preview {
+    Library,
+    Envelope,
+    Movie,
+}
+
 pub struct SoundOut {
     shared: Arc<Mutex<Shared>>,
     failed: Arc<AtomicBool>,
@@ -52,10 +59,10 @@ pub struct SoundOut {
     rate: u32,
     /// The monitor volume (`0..=1`, 0 when muted), kept across reopened devices.
     volume: f32,
-    /// The document state and frame rate the player's voices were laid out for.
-    laid_out: Option<(StateId, u32)>,
-    /// A library preview or Test Movie is loaded instead of the movie's sounds.
-    previewing: bool,
+    /// The document state, frame rate and scene the player's voices were laid out for.
+    laid_out: Option<(StateId, u32, usize)>,
+    /// Which preview owns the current voices. None for the timeline.
+    preview: Option<Preview>,
     /// The last problem said, so the same one isn't said again on every retry.
     said: Option<String>,
     /// Why there is no sound, to show once (taken by the caller).
@@ -85,7 +92,7 @@ impl SoundOut {
             rate: 48_000,
             volume: 1.0,
             laid_out: None,
-            previewing: false,
+            preview: None,
             said: None,
             error: None,
         }
@@ -170,34 +177,35 @@ impl SoundOut {
         }
     }
 
-    /// Lays the document's sounds out again if it changed since (edits are heard at once,
-    /// even mid-playback).
-    pub fn sync(&mut self, doc: &Document, state: StateId) {
-        let key = (state, doc.stage.fps.to_bits());
-        if self.laid_out == Some(key) && !self.previewing {
+    /// Lays the scene's sounds out again if it changed since (edits are heard at once, even
+    /// mid-playback). Only the scene's own sounds are installed: the player's clock runs on past
+    /// the scene's end until the playhead stops or loops, and a later scene must not be heard then.
+    pub fn sync(&mut self, doc: &Document, state: StateId, scene: usize) {
+        let key = (state, doc.stage.fps.to_bits(), scene);
+        if self.laid_out == Some(key) && self.preview.is_none() {
             return;
         }
-        let voices = Arc::new(sound::voices(doc, self.rate));
-        self.previewing = false;
+        let voices = Arc::new(sound::scene_voices(doc, self.rate, scene));
+        self.preview = None;
         self.laid_out = Some(key);
         self.with_player(|p| p.set_voices(voices));
     }
 
-    /// Starts sound from movie frame `frame`; whether it plays (the device is there and the
-    /// movie has sounds), in which case the playhead should follow [`SoundOut::frame`].
-    pub fn play(&mut self, doc: &Document, state: StateId, frame: u32) -> bool {
+    /// Starts sound from movie frame `frame` of `scene`; whether it plays (the device is there and
+    /// the movie has sounds), in which case the playhead should follow [`SoundOut::frame`].
+    pub fn play(&mut self, doc: &Document, state: StateId, scene: usize, frame: u32) -> bool {
         if !sound::has_sounds(doc) || !self.ready() {
             return false;
         }
-        self.sync(doc, state);
+        self.sync(doc, state, scene);
         let at = sound::frame_start(u64::from(frame), doc.stage.fps, self.rate);
         self.with_player(|p| p.play(at)).is_some()
     }
 
-    /// Looped playback went round to movie frame `frame`: sound carries on from there, the
-    /// event sounds still sounding playing to their end.
-    pub fn wrap(&mut self, doc: &Document, state: StateId, frame: u32) {
-        self.sync(doc, state);
+    /// Looped playback went round to movie frame `frame` of `scene`: sound carries on from there,
+    /// the event sounds still sounding playing to their end.
+    pub fn wrap(&mut self, doc: &Document, state: StateId, scene: usize, frame: u32) {
+        self.sync(doc, state, scene);
         let at = sound::frame_start(u64::from(frame), doc.stage.fps, self.rate);
         self.with_player(|p| p.wrap(at));
     }
@@ -209,11 +217,11 @@ impl SoundOut {
 
     /// A short snippet of the stream sounds at movie frame `frame` (scrubbing): one frame, or
     /// a twentieth of a second at high frame rates.
-    pub fn scrub(&mut self, doc: &Document, state: StateId, frame: u32) {
+    pub fn scrub(&mut self, doc: &Document, state: StateId, scene: usize, frame: u32) {
         if !sound::has_streams(doc) || !self.ready() {
             return;
         }
-        self.sync(doc, state);
+        self.sync(doc, state, scene);
         let fps = doc.stage.fps;
         let at = sound::frame_start(u64::from(frame), fps, self.rate);
         let one = sound::frame_start(u64::from(frame) + 1, fps, self.rate).saturating_sub(at);
@@ -224,16 +232,26 @@ impl SoundOut {
     /// Plays a library sound on its own (the Library's preview button).
     pub fn preview(&mut self, pcm: Arc<Pcm>) {
         let end = Voice::play_frames(&pcm, self.rate);
-        self.preview_voice(Voice::new(pcm, VoiceKind::Event, 0, end));
+        self.start_preview(Voice::new(pcm, VoiceKind::Event, 0, end), Preview::Library);
     }
 
-    /// Plays one voice on its own from its start (a library sound, or a keyframe's sound with
-    /// its effect from the envelope editor).
+    /// Changing the selected asset must not interrupt another editor's playback.
+    pub fn stop_library_preview(&mut self) {
+        if self.preview == Some(Preview::Library) {
+            self.stop();
+        }
+    }
+
+    /// Plays the keyframe's sound with the effect from the envelope editor.
     pub fn preview_voice(&mut self, voice: Voice) {
+        self.start_preview(voice, Preview::Envelope);
+    }
+
+    fn start_preview(&mut self, voice: Voice, owner: Preview) {
         if !self.ready() {
             return;
         }
-        self.previewing = true;
+        self.preview = Some(owner);
         self.with_player(|p| {
             p.set_voices(Arc::new(vec![voice]));
             p.play(0);
@@ -252,7 +270,7 @@ impl SoundOut {
         if !self.ready() {
             return false;
         }
-        self.previewing = true;
+        self.preview = Some(Preview::Movie);
         self.with_player(|p| {
             p.set_voices(voices);
             p.play(from);
@@ -262,14 +280,14 @@ impl SoundOut {
 
     /// New voices for Test Movie, carrying on from where it plays.
     pub fn set_movie(&mut self, voices: Arc<Vec<Voice>>) {
-        if self.previewing {
+        if self.preview.is_some() {
             self.with_player(|p| p.set_voices(voices));
         }
     }
 
     /// The output frame Test Movie's sound is heard at while it plays.
     pub fn movie_position(&self) -> Option<u64> {
-        if !self.previewing || !self.is_playing() {
+        if self.preview.is_none() || !self.is_playing() {
             return None;
         }
         self.heard()
@@ -301,7 +319,7 @@ impl SoundOut {
     /// The movie frame being heard while the sound plays (`None` when it doesn't: the
     /// playhead then runs on the wall clock).
     pub fn frame(&self, fps: f32) -> Option<u32> {
-        if self.previewing || !self.is_playing() {
+        if self.preview.is_some() || !self.is_playing() {
             return None;
         }
         Some(frame_at(self.heard()?, fps, self.rate))
@@ -510,7 +528,7 @@ mod tests {
         let s = streaming(fps, 30, rate);
         let fake = Fake::new(rate);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s.doc, s.state, 0, 0));
         let latency = 441; // 10 ms
         let mut delivered = 0u64; // frames the device has been handed
         let mut seed = 12345u64;
@@ -546,17 +564,17 @@ mod tests {
         let fake = Fake::new(48_000);
         fake.refuse.set(true);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(!out.play(&s.doc, s.state, 0), "no device: no sound");
+        assert!(!out.play(&s.doc, s.state, 0, 0), "no device: no sound");
         assert!(out.error.take().is_some(), "a notice");
         assert!(out.frame(24.0).is_none(), "the playhead runs on the wall clock");
-        assert!(!out.play(&s.doc, s.state, 0));
+        assert!(!out.play(&s.doc, s.state, 0, 0));
         assert!(out.error.take().is_none(), "said once, not on every press");
-        out.scrub(&s.doc, s.state, 3);
+        out.scrub(&s.doc, s.state, 0, 3);
         // A device appears; after the retry interval it is used.
         fake.refuse.set(false);
-        assert!(!out.play(&s.doc, s.state, 0), "not retried at once");
+        assert!(!out.play(&s.doc, s.state, 0, 0), "not retried at once");
         fake.time.set(RETRY_SECS + 0.1);
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s.doc, s.state, 0, 0));
         assert_eq!(fake.opened.get(), 1);
     }
 
@@ -565,7 +583,7 @@ mod tests {
         let s = streaming(24.0, 48, 48_000);
         let fake = Fake::new(48_000);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s.doc, s.state, 0, 0));
         fake.pull(4800, 0);
         assert!(out.frame(24.0).is_some());
         fake.fail();
@@ -575,7 +593,7 @@ mod tests {
         fake.rate.set(44_100);
         let fake2 = fake.clone();
         fake2.time.set(10.0);
-        assert!(out.play(&s.doc, s.state, 12));
+        assert!(out.play(&s.doc, s.state, 0, 12));
         assert!(out.error.take().is_some(), "said it went away");
         assert_eq!(out.rate(), 44_100);
         let buf = fake2.pull(2048, 0);
@@ -584,12 +602,29 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_library_sound_only_stops_its_own_preview() {
+        let fake = Fake::new(48_000);
+        let mut out = SoundOut::with_output(Box::new(fake.clone()));
+        let pcm = Arc::new(Pcm::new(48_000, 1, vec![0.25; 48_000]).unwrap());
+        out.preview(pcm.clone());
+        assert!(fake.pull(1024, 0).iter().any(|v| *v != 0.0));
+        out.stop_library_preview();
+        fake.pull(1024, 0);
+        assert!(!out.is_sounding());
+
+        out.preview_voice(Voice::new(pcm, VoiceKind::Event, 0, 48_000));
+        out.stop_library_preview();
+        assert!(out.is_playing());
+        assert!(fake.pull(1024, 0).iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
     fn scrubbing_plays_a_short_slice_and_the_monitor_volume_reaches_the_device() {
         let s = streaming(60.0, 120, 48_000);
         let fake = Fake::new(48_000);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
         out.set_volume(0.5);
-        out.scrub(&s.doc, s.state, 10);
+        out.scrub(&s.doc, s.state, 0, 10);
         let buf = fake.pull(4800, 0);
         let heard = buf.chunks(2).filter(|f| f[0] != 0.0).count();
         assert!((2300..=2400).contains(&heard), "a twentieth of a second at 60 fps, not one frame: {heard}");
@@ -603,9 +638,9 @@ mod tests {
         s.execute("sound.set", &serde_json::json!({"frame": 0, "sync": "event"})).unwrap();
         let fake = Fake::new(48_000);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s.doc, s.state, 0, 0));
         fake.pull(24_000, 0);
-        out.wrap(&s.doc, s.state, 0);
+        out.wrap(&s.doc, s.state, 0, 0);
         assert!(out.is_playing());
         assert_eq!(out.frame(24.0), Some(0), "back at the start");
         let buf = fake.pull(2000, 0);

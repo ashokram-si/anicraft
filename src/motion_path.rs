@@ -21,6 +21,7 @@
 //! edit makes it a path. Every change is a `motion.*` command, and a drag is one undo step (a
 //! session gesture). Only the anchor selection and the drag in progress live here.
 
+use crate::interface::EditorUi as _;
 use crate::app::{App, Drag, Tool};
 use crate::pathtools::Xf;
 use crate::theme::{T, Type, font};
@@ -413,31 +414,31 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
     if anchors.is_empty() {
         return false;
     }
-    if ui.button(tr!("Make Smooth")).clicked() {
+    if ui.action(tr!("Make Smooth")).clicked() {
         convert_selected(app, true);
         ui.close();
     }
-    if ui.button(tr!("Make Corner")).clicked() {
+    if ui.action(tr!("Make Corner")).clicked() {
         convert_selected(app, false);
         ui.close();
     }
-    ui.separator();
+    ui.rule();
     // Pinning to frames (ADR 0049): one anchor at a time, to the playhead's frame.
     if let [a] = anchors[..] {
         let frame = shown.start + shown.offset + 1;
         match shown.pin(a) {
             Some(p) if shown.is_end(a) => {
-                ui.add_enabled(false, egui::Button::new(tr!("Pinned to Frame {frame}", frame = shown.start + p.frame + 1))).on_disabled_hover_text(tr!("The ends of a motion path are always pinned, to the first and last position keys"));
+                ui.add_enabled(false, crate::interface::Action::new(tr!("Pinned to Frame {frame}", frame = shown.start + p.frame + 1))).on_disabled_hover_text(tr!("The ends of a motion path are always pinned, to the first and last position keys"));
             }
             Some(p) => {
-                if ui.button(tr!("Unpin from Frame {frame}", frame = shown.start + p.frame + 1)).on_hover_text(tr!("The point shapes the path only; its frame's X and Y keyframes go")).clicked() {
+                if ui.action(tr!("Unpin from Frame {frame}", frame = shown.start + p.frame + 1)).on_hover_text(tr!("The point shapes the path only; its frame's X and Y keyframes go")).clicked() {
                     unpin_anchor(app, a);
                     ui.close();
                 }
             }
             None => {
                 let why = shown.unpinnable(a);
-                let resp = ui.add_enabled(why.is_none(), egui::Button::new(tr!("Pin to Frame {frame}", frame = frame)));
+                let resp = ui.add_enabled(why.is_none(), crate::interface::Action::new(tr!("Pin to Frame {frame}", frame = frame)));
                 let resp = match why {
                     Some(why) => resp.on_disabled_hover_text(why),
                     None => resp.on_hover_text(tr!("The object passes this point exactly on frame {frame}", frame = frame)),
@@ -448,17 +449,17 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
                 }
             }
         }
-        ui.separator();
+        ui.rule();
     }
     let deletable = anchors.iter().any(|a| !is_end(*a, n));
     let label = if anchors.len() > 1 { tr!("Delete Points") } else { tr!("Delete Point") };
-    let resp = ui.add_enabled(deletable, egui::Button::new(label));
+    let resp = ui.add_enabled(deletable, crate::interface::Action::new(label));
     let resp = if deletable { resp } else { resp.on_disabled_hover_text(tr!("The ends of a motion path are where the motion starts and ends: drag them to move them")) };
     if resp.clicked() {
         delete_selected(app);
         ui.close();
     }
-    if ui.button(tr!("Straighten Path")).on_hover_text(tr!("Back to the straight path the X and Y curves trace")).clicked() {
+    if ui.action(tr!("Straighten Path")).on_hover_text(tr!("Back to the straight path the X and Y curves trace")).clicked() {
         app.run("motion.clear_path", json!({}));
         app.motion_anchors.clear();
         ui.close();

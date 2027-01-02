@@ -7,12 +7,16 @@
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::icons::{self, Icon};
+use crate::interface::EditorUi as _;
 use crate::theme::{T, TARGET, Type, color, font, text, with_type};
 use anicraft_engine::StateId;
 use anicraft_engine::cmds_library::entry_json;
 use anicraft_engine::doc::library::MAX_FOLDER_DEPTH;
 use anicraft_engine::doc::{Document, FolderId, LibraryEntry, LibraryItem, SymbolKind};
-use egui::{Align2, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
+use craft::keymap::mnemonic::literal;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::menu::{Menu, MenuItem};
+use egui::{Align2, Key, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -44,6 +48,9 @@ impl Sort {
 pub struct LibraryView {
     /// The selected rows (items and folders).
     pub sel: Vec<LibraryEntry>,
+    /// The row whose context menu ran last frame: the menu keeps running its body while it closes, and only its
+    /// opening selects the row (Duplicate Symbol and New Folder select another one).
+    context: Option<LibraryEntry>,
     /// Where a Shift-click range starts.
     anchor: Option<LibraryEntry>,
     pub expanded: HashSet<FolderId>,
@@ -241,7 +248,8 @@ pub fn consume_keys(app: &mut App, ctx: &egui::Context) {
     if clicked_elsewhere {
         app.library.keys = false;
     }
-    if !app.library.keys || app.library.renaming.is_some() {
+    // A Craft menu above the list owns its keys (Enter runs its row, not Place on Stage).
+    if !app.library.keys || app.library.renaming.is_some() || craft::ui::runtime::overlay::top(ctx).is_some() {
         return;
     }
     let (rename, delete, place) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::F2), i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace), i.consume_key(Modifiers::NONE, Key::Enter)));
@@ -400,7 +408,8 @@ fn new_folder(app: &mut App) {
 
 /// Moves `what` into `to` (`None`: the top level), opening the folder so they stay in view.
 fn move_into(app: &mut App, what: &[LibraryEntry], to: Option<FolderId>) {
-    let items: Vec<serde_json::Value> = what.iter().filter(|e| app.s.doc.parent_of(**e) != to && **e != to.map_or(**e, LibraryEntry::Folder)).map(|e| entry_json(*e)).collect();
+    let items: Vec<serde_json::Value> =
+        what.iter().filter(|e| app.s.doc.parent_of(**e) != to && Some(**e) != to.map(LibraryEntry::Folder)).map(|e| entry_json(*e)).collect();
     if items.is_empty() {
         return;
     }
@@ -420,21 +429,21 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     }
     if doc.library_items().next().is_none() && doc.library_tree.folders.is_empty() {
         let key = |id: &str| app.keymap.primary(id).map(crate::platform::shortcut_label).unwrap_or_default();
-        ui.label(text(Type::Caption, tr!("No symbols, images or sounds yet. Select artwork and press {convert} to make a symbol, or import an image or a sound with {import}.", convert = key("modify.convert_to_symbol"), import = key("file.import"))));
+        ui.caption(text(Type::Caption, tr!("No symbols, images or sounds yet. Select artwork and press {convert} to make a symbol, or import an image or a sound with {import}.", convert = key("modify.convert_to_symbol"), import = key("file.import"))));
         ui.horizontal(|ui| {
-            if ui.button(tr!("New Symbol…")).clicked() {
+            if ui.action(tr!("New Symbol…")).clicked() {
                 crate::new_symbol::open(app);
             }
-            if ui.button(tr!("New Folder")).clicked() {
+            if ui.action(tr!("New Folder")).clicked() {
                 new_folder(app);
             }
         });
         return;
     }
-    toolbar(app, ui);
+    let (uses, unused) = app.library.counts(&app.s);
+    toolbar(app, ui, !unused.is_empty());
     drag_ghost(app, ui.ctx());
     ui.add_space(4.0);
-    let (uses, unused) = app.library.counts(&app.s);
     let list = rows(&app.s.doc, &app.library, &uses);
     let total = app.s.doc.library_items().count();
     let summary = if app.library.filter.trim().is_empty() {
@@ -443,8 +452,8 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         tr!("{shown} of {total}", shown = list.iter().filter(|r| matches!(r.entry, LibraryEntry::Item(_))).count(), total = total)
     };
     ui.horizontal(|ui| {
-        ui.label(text(Type::Caption, summary));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(text(Type::Caption, tr!("Uses"))));
+        ui.caption(text(Type::Caption, summary));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.caption(text(Type::Caption, tr!("Uses"))));
     });
     list_ui(app, ui, &list, &unused);
     ui.add_space(4.0);
@@ -455,17 +464,17 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Search, sort, and the panel's menu.
-fn toolbar(app: &mut App, ui: &mut egui::Ui) {
-    let search = ui.add(egui::TextEdit::singleline(&mut app.library.filter).hint_text(tr!("Search")).desired_width(ui.available_width()));
+fn toolbar(app: &mut App, ui: &mut egui::Ui, has_unused: bool) {
+    let search = ui.add(crate::interface::Input::new(&mut app.library.filter).hint_text(tr!("Search")).desired_width(ui.available_width()));
     search.set_name(tr!("Search the Library"));
     ui.horizontal_wrapped(|ui| {
-        ui.label(text(Type::Label, tr!("Sort")));
-        egui::ComboBox::from_id_salt("lib_sort")
+        ui.caption(text(Type::Label, tr!("Sort")));
+        crate::interface::Picker::new("lib_sort")
             .width(crate::theme::fit(ui, 110.0))
             .selected_text(app.library.sort.label())
             .show_ui(ui, |ui| {
                 for s in Sort::ALL {
-                    if ui.selectable_label(app.library.sort == s, s.label()).clicked() {
+                    if ui.choice(app.library.sort == s, s.label()).clicked() {
                         app.library.sort = s;
                     }
                 }
@@ -476,27 +485,35 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         if crate::timeline::icon_button(ui, tip, None, icon).clicked() {
             app.library.descending = !app.library.descending;
         }
-        let menu = ui.menu_button(tr!("More"), |ui| {
-            let n_unused = app.library.counts(&app.s).1.len();
-            if ui.add_enabled(n_unused > 0, egui::Button::new(tr!("Select Unused Items"))).clicked() {
-                ui.close();
-                select_unused(app);
-            }
-            if ui.add_enabled(n_unused > 0, egui::Button::new(tr!("Delete Unused Items…"))).clicked() {
-                ui.close();
-                app.request("library.delete_unused", json!({}));
-            }
-            ui.separator();
-            if ui.button(tr!("Expand All Folders")).clicked() {
-                ui.close();
-                app.library.expanded = app.s.doc.library_tree.folders.iter().map(|f| f.id).collect();
-            }
-            if ui.button(tr!("Collapse All Folders")).clicked() {
-                ui.close();
-                app.library.expanded.clear();
-            }
+        #[derive(Clone, PartialEq)]
+        enum OptionAction {
+            SelectUnused,
+            DeleteUnused,
+            ExpandAll,
+            CollapseAll,
+        }
+
+        // A Craft menu: arrow keys, Home and End rove its rows, Escape returns to More.
+        let options = tr!("Library options");
+        let more = ui.action(tr!("More")).named(options).on_hover_text(options);
+        let entries = [
+            Entry::new(OptionAction::SelectUnused, tr!("Select Unused Items")).enabled(has_unused),
+            Entry::new(OptionAction::DeleteUnused, tr!("Delete Unused Items…")).enabled(has_unused),
+            Entry::separator(),
+            Entry::new(OptionAction::ExpandAll, tr!("Expand All Folders")),
+            Entry::new(OptionAction::CollapseAll, tr!("Collapse All Folders")),
+        ];
+        let pick = crate::interface::menu_scope(ui, |ui| {
+            crate::interface::hang(Menu::new(options).opened_by(&more, Trigger::Press), ui, &more).pick(ui, &entries)
         });
-        menu.response.on_hover_text(tr!("Library options")).set_name(tr!("Library options"));
+        crate::interface::hung(ui, &more, &pick.response);
+        match pick.picked {
+            Some(OptionAction::SelectUnused) => select_unused(app),
+            Some(OptionAction::DeleteUnused) => app.request("library.delete_unused", json!({})),
+            Some(OptionAction::ExpandAll) => app.library.expanded = app.s.doc.library_tree.folders.iter().map(|f| f.id).collect(),
+            Some(OptionAction::CollapseAll) => app.library.expanded.clear(),
+            None => {}
+        }
     });
 }
 
@@ -518,119 +535,137 @@ fn list_ui(app: &mut App, ui: &mut egui::Ui, list: &[Row], unused: &HashSet<Libr
     let mut clicked: Option<(LibraryEntry, Modifiers)> = None;
     let mut activate: Option<LibraryEntry> = None;
     let mut rename: Option<LibraryEntry> = None;
+    let mut context = None;
     let mut dropped: Option<(Vec<LibraryEntry>, Option<FolderId>)> = None;
+    let previous = app.library_sel;
     let scroll = egui::ScrollArea::vertical().id_salt("lib").max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
         for row in list {
-            let selected = app.library.sel.contains(&row.entry);
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TARGET), Sense::click_and_drag());
-            let p = ui.painter();
-            if selected || resp.hovered() {
-                p.rect_filled(r, T.rc(), if selected { T.accent_dim } else { T.hover });
-            }
-            if selected {
-                crate::theme::accent_bar(p, Rect::from_min_size(r.left_top(), vec2(3.0, r.height())));
-            }
-            let indent = 6.0 + row.depth as f32 * 14.0;
-            let chevron = Rect::from_center_size(pos2(r.left() + indent + 6.0, r.center().y), vec2(12.0, 12.0));
-            let icon = Rect::from_center_size(pos2(r.left() + indent + 22.0, r.center().y), vec2(14.0, 14.0));
-            match row.entry {
-                LibraryEntry::Folder(_) => {
-                    icons::paint(p, chevron, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, T.icon);
-                    icons::paint(p, icon.expand(1.0), if row.open { Icon::FolderOpen } else { Icon::Folder }, color(Type::Body));
+            ui.push_id(row.entry, |ui| {
+                let selected = app.library.sel.contains(&row.entry);
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TARGET), Sense::click_and_drag());
+                let p = ui.painter();
+                if selected || resp.hovered() {
+                    p.rect_filled(r, T.rc(), if selected { T.accent_dim } else { T.hover });
                 }
-                LibraryEntry::Item(LibraryItem::Symbol(id)) => {
-                    let kind_color = match app.s.doc.symbol(id).map(|s| s.kind) {
-                        Some(SymbolKind::Graphic) | None => T.kind_graphic,
-                        Some(SymbolKind::MovieClip) => T.kind_movie_clip,
-                        Some(SymbolKind::Button) => T.kind_button,
-                    };
-                    p.rect_stroke(icon, 2.0, Stroke::new(1.5, kind_color), StrokeKind::Inside);
-                    p.circle_filled(icon.center(), 2.5, kind_color);
+                if selected {
+                    crate::theme::accent_bar(p, Rect::from_min_size(r.left_top(), vec2(3.0, r.height())));
                 }
-                LibraryEntry::Item(LibraryItem::Sound(_)) => icons::paint(p, icon.expand(1.0), Icon::Sound, color(Type::Body)),
-                LibraryEntry::Item(LibraryItem::Bitmap(_)) => icons::paint(p, icon.expand(1.0), Icon::Image, color(Type::Body)),
-                LibraryEntry::Item(LibraryItem::Data(_)) => crate::data_ui::paint_table_icon(p, icon, color(Type::Body)),
-            }
-            let name_rect = Rect::from_min_max(pos2(icon.right() + 8.0, r.top()), pos2(r.right() - 40.0, r.bottom()));
-            let uses_text = row.uses.map(|n| n.to_string()).unwrap_or_default();
-            let is_unused = matches!(row.entry, LibraryEntry::Item(i) if unused.contains(&i));
-            if let Some(n) = row.uses {
-                p.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, &uses_text, font(Type::Data), if n == 0 { T.text_faint } else { color(Type::Caption) });
-            }
-            // Renaming: a field over the name; Enter or clicking away keeps it, Esc doesn't.
-            let editing = app.library.renaming.as_ref().is_some_and(|(e, _, _)| *e == row.entry);
-            if editing {
-                let mut commit = None;
-                if let Some((e, buf, focus)) = &mut app.library.renaming {
-                    let edit = ui.put(name_rect.shrink2(vec2(0.0, 3.0)), egui::TextEdit::singleline(buf).font(font(Type::Body)));
-                    edit.set_name(tr!("Library name"));
-                    if *focus {
-                        edit.request_focus();
-                        *focus = false;
+                let indent = 6.0 + row.depth as f32 * 14.0;
+                let chevron = Rect::from_center_size(pos2(r.left() + indent + 6.0, r.center().y), vec2(12.0, 12.0));
+                let icon = Rect::from_center_size(pos2(r.left() + indent + 22.0, r.center().y), vec2(14.0, 14.0));
+                match row.entry {
+                    LibraryEntry::Folder(_) => {
+                        icons::paint(p, chevron, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, T.icon);
+                        icons::paint(p, icon.expand(1.0), if row.open { Icon::FolderOpen } else { Icon::Folder }, color(Type::Body));
                     }
-                    let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                    if edit.lost_focus() {
-                        commit = Some((*e, buf.clone(), !esc));
+                    LibraryEntry::Item(LibraryItem::Symbol(id)) => {
+                        let kind_color = match app.s.doc.symbol(id).map(|s| s.kind) {
+                            Some(SymbolKind::Graphic) | None => T.kind_graphic,
+                            Some(SymbolKind::MovieClip) => T.kind_movie_clip,
+                            Some(SymbolKind::Button) => T.kind_button,
+                        };
+                        p.rect_stroke(icon, 2.0, Stroke::new(1.5, kind_color), StrokeKind::Inside);
+                        p.circle_filled(icon.center(), 2.5, kind_color);
                     }
+                    LibraryEntry::Item(LibraryItem::Sound(_)) => icons::paint(p, icon.expand(1.0), Icon::Sound, color(Type::Body)),
+                    LibraryEntry::Item(LibraryItem::Bitmap(_)) => icons::paint(p, icon.expand(1.0), Icon::Image, color(Type::Body)),
+                    LibraryEntry::Item(LibraryItem::Data(_)) => crate::data_ui::paint_table_icon(p, icon, color(Type::Body)),
                 }
-                if let Some((e, name, keep)) = commit {
-                    app.library.renaming = None;
-                    if keep && app.s.doc.entry_name(e) != Some(name.as_str()) {
-                        let mut params = entry_json(e);
-                        params["name"] = json!(name);
-                        app.run("library.rename", params);
+                let name_rect = Rect::from_min_max(pos2(icon.right() + 8.0, r.top()), pos2(r.right() - 40.0, r.bottom()));
+                let uses_text = row.uses.map(|n| n.to_string()).unwrap_or_default();
+                let is_unused = matches!(row.entry, LibraryEntry::Item(i) if unused.contains(&i));
+                if let Some(n) = row.uses {
+                    p.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, &uses_text, font(Type::Data), if n == 0 { T.text_faint } else { color(Type::Caption) });
+                }
+                // Renaming: a field over the name; Enter or clicking away keeps it, Esc doesn't.
+                let editing = app.library.renaming.as_ref().is_some_and(|(e, _, _)| *e == row.entry);
+                if editing {
+                    let mut commit = None;
+                    if let Some((e, buf, focus)) = &mut app.library.renaming {
+                        // A Craft field inside the row (not the standard control height, which spilled onto the next row).
+                        let at = name_rect.shrink2(vec2(0.0, 3.0));
+                        let edit = ui.put(at, crate::interface::Input::new(buf).height(at.height()).name(tr!("Library name")).focus_once(*focus));
+                        *focus &= !crate::interface::holds_focus(&edit);
+                        // Craft reports the Escape that ends the edit; the key reaches egui only in the next pass.
+                        let esc = ui.input(|i| i.key_pressed(Key::Escape)) || crate::interface::escaped(&edit);
+                        if crate::interface::edit_ended(&edit) {
+                            commit = Some((*e, buf.clone(), !esc));
+                        }
                     }
-                }
-            } else {
-                let c = if is_unused { T.text_dim } else { color(Type::Body) };
-                let galley = ui.painter().layout_no_wrap(row.name.clone(), font(Type::Body), c);
-                let clip = ui.painter().with_clip_rect(name_rect.intersect(ui.clip_rect()));
-                clip.galley(pos2(name_rect.left(), r.center().y - galley.size().y / 2.0), galley, c);
-            }
-            let used_note = match row.uses {
-                Some(0) => tr!("not used").to_string(),
-                Some(n) => trn!("used {n} time", "used {n} times", n),
-                None => String::new(),
-            };
-            let name = if used_note.is_empty() { format!("{} · {}", row.name, row.detail) } else { format!("{} · {} · {}", row.name, row.detail, used_note) };
-            a11y::control(ui, &resp, Role::Button, &name, Some(selected));
-            let resp = resp.on_hover_text(&name);
-            // Dragging rows: the selection if the row is in it, else just the row.
-            if resp.drag_started() {
-                let what = if selected { app.library.sel.clone() } else { vec![row.entry] };
-                resp.dnd_set_drag_payload(what);
-            }
-            let target = match row.entry {
-                LibraryEntry::Folder(f) => Some(f),
-                e => app.s.doc.parent_of(e),
-            };
-            app.library.drop_zone.rows.push((r.intersect(ui.clip_rect()), target));
-            if let Some(payload) = resp.dnd_hover_payload::<Vec<LibraryEntry>>()
-                && !payload.contains(&row.entry)
-            {
-                let hl = if let LibraryEntry::Folder(_) = row.entry { r } else { Rect::from_min_size(pos2(r.left(), r.top()), vec2(r.width(), 2.0)) };
-                ui.painter().rect_stroke(hl, T.rc(), Stroke::new(1.5, T.accent), StrokeKind::Inside);
-            }
-            if let Some(payload) = resp.dnd_release_payload::<Vec<LibraryEntry>>() {
-                dropped = Some(((*payload).clone(), target));
-            }
-            if let LibraryEntry::Folder(f) = row.entry
-                && resp.clicked()
-                && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x < icon.right() + 2.0)
-            {
-                toggle = Some(f);
-            } else if resp.clicked() {
-                clicked = Some((row.entry, ui.input(|i| i.modifiers)));
-            }
-            if resp.double_clicked() {
-                let on_name = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x >= name_rect.left());
-                if on_name {
-                    rename = Some(row.entry);
+                    if let Some((e, name, keep)) = commit {
+                        app.library.renaming = None;
+                        if keep && app.s.doc.entry_name(e) != Some(name.as_str()) {
+                            let mut params = entry_json(e);
+                            params["name"] = json!(name);
+                            app.run("library.rename", params);
+                        }
+                    }
                 } else {
-                    activate = Some(row.entry);
+                    let c = if is_unused { T.text_dim } else { color(Type::Body) };
+                    let galley = ui.painter().layout_no_wrap(row.name.clone(), font(Type::Body), c);
+                    let clip = ui.painter().with_clip_rect(name_rect.intersect(ui.clip_rect()));
+                    clip.galley(pos2(name_rect.left(), r.center().y - galley.size().y / 2.0), galley, c);
                 }
-            }
-            resp.context_menu(|ui| row_menu(app, ui, row.entry));
+                let used_note = match row.uses {
+                    Some(0) => tr!("not used").to_string(),
+                    Some(n) => trn!("used {n} time", "used {n} times", n),
+                    None => String::new(),
+                };
+                let name = if used_note.is_empty() { format!("{} · {}", row.name, row.detail) } else { format!("{} · {} · {}", row.name, row.detail, used_note) };
+                a11y::control(ui, &resp, Role::Button, &name, Some(selected));
+                let resp = resp.on_hover_text(&name);
+                // Dragging rows: the selection if the row is in it, else just the row.
+                if resp.drag_started() {
+                    let what = if selected { app.library.sel.clone() } else { vec![row.entry] };
+                    resp.dnd_set_drag_payload(what);
+                }
+                let target = match row.entry {
+                    LibraryEntry::Folder(f) => Some(f),
+                    e => app.s.doc.parent_of(e),
+                };
+                let visible = r.intersect(ui.clip_rect());
+                app.library.drop_zone.rows.push((visible, target));
+                if let Some(payload) = resp.dnd_hover_payload::<Vec<LibraryEntry>>()
+                    && !payload.contains(&row.entry)
+                {
+                    let hl = if let LibraryEntry::Folder(_) = row.entry { r } else { Rect::from_min_size(pos2(r.left(), r.top()), vec2(r.width(), 2.0)) };
+                    ui.painter().rect_stroke(hl, T.rc(), Stroke::new(1.5, T.accent), StrokeKind::Inside);
+                }
+                if let Some(payload) = resp.dnd_release_payload::<Vec<LibraryEntry>>() {
+                    dropped = Some(((*payload).clone(), target));
+                }
+                if let LibraryEntry::Folder(f) = row.entry
+                    && resp.clicked()
+                    && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x < icon.right() + 2.0)
+                {
+                    toggle = Some(f);
+                } else if resp.clicked() {
+                    clicked = Some((row.entry, ui.input(|i| i.modifiers)));
+                }
+                if resp.double_clicked() {
+                    let on_name = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x >= name_rect.left());
+                    if on_name {
+                        rename = Some(row.entry);
+                    } else {
+                        activate = Some(row.entry);
+                    }
+                }
+                let mut opener = resp;
+                opener.rect = visible;
+                opener.interact_rect = opener.interact_rect.intersect(ui.clip_rect());
+                let menu_id = opener.id.with("library_row_menu");
+                let requested = crate::interface::context_requested(&opener) || (opener.interact_rect.is_positive() && opener.secondary_clicked());
+                let mut open = requested || crate::interface::context_menu_was_open(ui, menu_id);
+                if open {
+                    crate::interface::menu_scope(ui, |ui| {
+                        Menu::context(literal(&row.name), &opener).id(menu_id).open(Bind::bound(&mut open)).show(ui, |ui, _| {
+                            row_menu(app, ui, row.entry);
+                            context = Some(row.entry);
+                        })
+                    });
+                    crate::interface::set_context_menu_open(ui, menu_id, open);
+                }
+            });
         }
         // Below the rows: dropping there moves to the top level.
         let rest = ui.available_rect_before_wrap();
@@ -646,19 +681,29 @@ fn list_ui(app: &mut App, ui: &mut egui::Ui, list: &[Row], unused: &HashSet<Libr
             app.library.sel.clear();
             app.library.keys = true;
         }
-        resp.context_menu(|ui| {
-            if ui.button(tr!("New Symbol…")).clicked() {
-                ui.close();
-                app.library.sel.clear();
-                crate::new_symbol::open(app);
-            }
-            if ui.button(tr!("New Folder")).clicked() {
-                ui.close();
-                app.library.sel.clear();
-                new_folder(app);
-            }
-        });
+        let mut opener = resp;
+        opener.rect = r.intersect(ui.clip_rect());
+        opener.interact_rect = opener.interact_rect.intersect(ui.clip_rect());
+        let menu_id = opener.id.with("library_empty_menu");
+        let requested = crate::interface::context_requested(&opener) || (opener.interact_rect.is_positive() && opener.secondary_clicked());
+        let mut open = requested || crate::interface::context_menu_was_open(ui, menu_id);
+        if open {
+            crate::interface::menu_scope(ui, |ui| {
+                Menu::context(tr!("Library"), &opener).id(menu_id).open(Bind::bound(&mut open)).show(ui, |ui, _| {
+                    if MenuItem::new(tr!("New Symbol…")).show(ui).ran {
+                        app.library.sel.clear();
+                        crate::new_symbol::open(app);
+                    }
+                    if MenuItem::new(tr!("New Folder")).show(ui).ran {
+                        app.library.sel.clear();
+                        new_folder(app);
+                    }
+                })
+            });
+            crate::interface::set_context_menu_open(ui, menu_id, open);
+        }
     });
+    app.library.context = context;
     app.library.list_rect = Some(scroll.inner_rect);
     if let Some(f) = toggle {
         if !app.library.expanded.remove(&f) {
@@ -708,6 +753,9 @@ fn list_ui(app: &mut App, ui: &mut egui::Ui, list: &[Row], unused: &HashSet<Libr
             }
         }
     }
+    if previous != app.library_sel {
+        app.sound.stop_library_preview();
+    }
     if let Some((what, to)) = dropped {
         move_into(app, &what, to);
     }
@@ -715,7 +763,8 @@ fn list_ui(app: &mut App, ui: &mut egui::Ui, list: &[Row], unused: &HashSet<Libr
 
 /// A row's right-click menu.
 fn row_menu(app: &mut App, ui: &mut egui::Ui, e: LibraryEntry) {
-    if !app.library.sel.contains(&e) {
+    // Select on opening only: the menu runs on while it closes, after Duplicate Symbol or New Folder selected another row.
+    if app.library.context != Some(e) && !app.library.sel.contains(&e) {
         app.library.select_only(e);
         if let LibraryEntry::Item(i) = e {
             app.library_sel = Some(i);
@@ -725,69 +774,64 @@ fn row_menu(app: &mut App, ui: &mut egui::Ui, e: LibraryEntry) {
     if let LibraryEntry::Item(LibraryItem::Symbol(id)) = e
         && !many
     {
-        if ui.button(tr!("Edit Symbol")).clicked() {
-            ui.close();
+        if MenuItem::new(tr!("Edit Symbol")).show(ui).ran {
             app.run("symbol.edit", json!({"symbol": id.0}));
         }
-        if ui.button(tr!("Duplicate Symbol")).clicked() {
-            ui.close();
-            if let Some(v) = app.run("library.duplicate", json!({"symbol": id.0}))
-                && let Some(n) = v["symbol"].as_u64()
-            {
-                let copy = LibraryEntry::Item(LibraryItem::Symbol(anicraft_engine::doc::SymbolId(n)));
-                app.library.select_only(copy);
-                start_rename(app, copy);
-            }
+        if MenuItem::new(tr!("Duplicate Symbol")).show(ui).ran
+            && let Some(v) = app.run("library.duplicate", json!({"symbol": id.0}))
+            && let Some(n) = v["symbol"].as_u64()
+        {
+            let copy = LibraryEntry::Item(LibraryItem::Symbol(anicraft_engine::doc::SymbolId(n)));
+            app.library.select_only(copy);
+            start_rename(app, copy);
         }
     }
     if let LibraryEntry::Item(LibraryItem::Data(id)) = e
         && !many
-        && ui.button(tr!("View Table")).clicked()
+        && MenuItem::new(tr!("View Table")).show(ui).ran
     {
-        ui.close();
         app.data_view = Some(id);
     }
     // (A data table isn't artwork: it is bound, not placed.)
     let items: Vec<LibraryItem> = selected_items(app).into_iter().filter(|i| !matches!(i, LibraryItem::Data(_))).collect();
     if !items.is_empty() {
         let label = if items.iter().all(|i| matches!(i, LibraryItem::Sound(_))) { tr!("Place on Timeline") } else { tr!("Place on Stage") };
-        if ui.button(label).on_hover_text(tr!("At the centre of the view, on the active layer (Enter; or drag onto the stage)")).clicked() {
-            ui.close();
+        let place = MenuItem::new(label).show(ui);
+        place.response.on_hover_text(tr!("At the centre of the view, on the active layer (Enter; or drag onto the stage)"));
+        if place.ran {
             place_items(app, &items, None);
         }
     }
-    if !many && ui.button(tr!("Rename")).clicked() {
-        ui.close();
+    if !many && MenuItem::new(tr!("Rename")).show(ui).ran {
         start_rename(app, e);
     }
-    if ui.button(tr!("New Symbol…")).clicked() {
-        ui.close();
+    if MenuItem::new(tr!("New Symbol…")).show(ui).ran {
         new_symbol(app);
     }
-    if ui.button(tr!("New Folder")).clicked() {
-        ui.close();
+    if MenuItem::new(tr!("New Folder")).show(ui).ran {
         new_folder(app);
     }
-    let folders: Vec<(FolderId, String)> = app.s.doc.library_tree.folders.iter().map(|f| (f.id, app.s.doc.entry_path(LibraryEntry::Folder(f.id)))).collect();
-    ui.menu_button(tr!("Move to"), |ui| {
-        let what = app.library.sel.clone();
-        if ui.button(tr!("Library (top level)")).clicked() {
-            ui.close();
-            move_into(app, &what, None);
+    Menu::submenu_row(ui, tr!("Move to"), |ui, _| {
+        let mut destination = None;
+        if MenuItem::new(tr!("Library (top level)")).show(ui).ran {
+            destination = Some(None);
         }
-        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            for (f, path) in &folders {
-                let inside_moved = what.iter().any(|w| matches!(w, LibraryEntry::Folder(m) if app.s.doc.folder_within(*f, *m)));
-                if ui.add_enabled(!inside_moved, egui::Button::new(path.as_str())).clicked() {
-                    ui.close();
-                    move_into(app, &what, Some(*f));
-                }
+        // Folder paths are document data: an ampersand is no mnemonic.
+        let doc = &app.s.doc;
+        for folder in &doc.library_tree.folders {
+            let path = doc.entry_path(LibraryEntry::Folder(folder.id));
+            let inside_moved = app.library.sel.iter().any(|w| matches!(w, LibraryEntry::Folder(m) if doc.folder_within(folder.id, *m)));
+            if MenuItem::new(literal(&path)).enabled(!inside_moved).show(ui).ran {
+                destination = Some(Some(folder.id));
             }
-        });
+        }
+        if let Some(to) = destination {
+            let what = app.library.sel.clone();
+            move_into(app, &what, to);
+        }
     });
-    ui.separator();
-    if ui.button(tr!("Delete")).clicked() {
-        ui.close();
+    ui.rule();
+    if MenuItem::new(tr!("Delete")).show(ui).ran {
         delete_selection(app);
     }
 }
@@ -803,7 +847,7 @@ fn actions_row(app: &mut App, ui: &mut egui::Ui) {
             new_folder(app);
         }
         let can_delete = !app.library.sel.is_empty();
-        let del = ui.add_enabled(can_delete, egui::Button::new(tr!("Delete"))).on_hover_text(tr!("Deletes the selected items and folders (Delete)"));
+        let del = ui.add_enabled(can_delete, crate::interface::Action::new(tr!("Delete"))).on_hover_text(tr!("Deletes the selected items and folders (Delete)"));
         if del.clicked() {
             delete_selection(app);
         }
@@ -816,17 +860,17 @@ fn actions_row(app: &mut App, ui: &mut egui::Ui) {
         }
         // A data table isn't artwork: it is viewed and bound, not placed (ADR 0118).
         if let [LibraryItem::Data(id)] = items.as_slice() {
-            if ui.button(tr!("View Table")).on_hover_text(tr!("Shows every row and column (or double-click the table in the list)")).clicked() {
+            if ui.action(tr!("View Table")).on_hover_text(tr!("Shows every row and column (or double-click the table in the list)")).clicked() {
                 app.data_view = Some(*id);
             }
             return;
         }
         items.retain(|i| !matches!(i, LibraryItem::Data(_)));
         if !items.is_empty() && items.iter().all(|i| matches!(i, LibraryItem::Sound(_))) {
-            if ui.button(tr!("Place on timeline")).on_hover_text(tr!("Puts it on the active layer's keyframe at the playhead (Enter, or drag it onto the stage)")).clicked() {
+            if ui.action(tr!("Place on timeline")).on_hover_text(tr!("Puts it on the active layer's keyframe at the playhead (Enter, or drag it onto the stage)")).clicked() {
                 place_items(app, &items, None);
             }
-        } else if ui.add_enabled(!items.is_empty(), egui::Button::new(tr!("Place on stage"))).on_hover_text(tr!("Adds it at the centre of the view, on the active layer (Enter, or drag it onto the stage)")).clicked() {
+        } else if ui.add_enabled(!items.is_empty(), crate::interface::Action::new(tr!("Place on stage"))).on_hover_text(tr!("Adds it at the centre of the view, on the active layer (Enter, or drag it onto the stage)")).clicked() {
             place_items(app, &items, None);
         }
     });
@@ -840,12 +884,12 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
         LibraryItem::Symbol(id) => {
             let Some((kind, linkage)) = app.s.doc.symbol(id).map(|s| (s.kind, s.linkage.clone())) else { return };
             crate::theme::form_row(ui, crate::theme::FORM_LABEL_DOCK, tr!("Type"), |ui| {
-                egui::ComboBox::from_id_salt("lib_symkind")
+                crate::interface::Picker::new("lib_symkind")
                     .width(crate::theme::fit(ui, 150.0))
                     .selected_text(crate::panels::symbol_kind_label(kind))
                     .show_ui(ui, |ui| {
                         for (k, key) in [(SymbolKind::MovieClip, "movie_clip"), (SymbolKind::Button, "button"), (SymbolKind::Graphic, "graphic")] {
-                            if ui.selectable_label(kind == k, crate::panels::symbol_kind_label(k)).clicked() && kind != k {
+                            if ui.choice(kind == k, crate::panels::symbol_kind_label(k)).clicked() && kind != k {
                                 app.run("symbol.set_kind", json!({"symbol": id.0, "kind": key}));
                             }
                         }
@@ -873,7 +917,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
         LibraryItem::Sound(id) => {
             if let Some(x) = app.s.doc.sound(id) {
                 let info = format!("{} · {} Hz · {}", x.format.label(), x.rate, if x.channels > 1 { tr!("Stereo") } else { tr!("Mono") });
-                with_type(ui, Type::Data, |ui| ui.label(text(Type::Caption, info)));
+                with_type(ui, Type::Data, |ui| ui.caption(text(Type::Caption, info)));
             }
         }
         LibraryItem::Data(id) => crate::data_ui::library_properties(app, ui, id),
@@ -900,7 +944,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui) {
         LibraryItem::Sound(id) => {
             waveform(app, ui, inner, id);
             let play = Rect::from_min_size(pos2(r.right() - TARGET - 4.0, r.top() + 4.0), vec2(TARGET, TARGET));
-            let resp = ui.put(play, egui::Button::new("▶").min_size(vec2(TARGET, TARGET)));
+            let resp = ui.put(play, crate::interface::Action::new("▶").min_size(vec2(TARGET, TARGET)));
             a11y::control(ui, &resp, Role::Button, tr!("Play the sound"), None);
             if resp.on_hover_text(tr!("Plays the sound on its own")).clicked()
                 && let Some(dec) = app.s.doc.sound(id).and_then(|x| x.decoded())
@@ -1029,6 +1073,21 @@ mod tests {
         (s, ball, f)
     }
 
+    #[test]
+    fn move_symbol_from_folder_to_library_root() {
+        let (s, ball, folder) = session();
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, s, Some(std::path::PathBuf::from("unused.png")));
+        let entry = LibraryEntry::Item(LibraryItem::Symbol(anicraft_engine::doc::SymbolId(ball)));
+        assert_eq!(app.s.doc.parent_of(entry), Some(FolderId(folder)));
+        move_into(&mut app, &[entry], None);
+        assert_eq!(app.s.doc.parent_of(entry), None, "moving to the library root must remove the parent");
+        app.s.undo().unwrap();
+        assert_eq!(app.s.doc.parent_of(entry), Some(FolderId(folder)));
+        app.s.redo().unwrap();
+        assert_eq!(app.s.doc.parent_of(entry), None);
+    }
+
     fn names(s: &anicraft_engine::Session, v: &mut LibraryView) -> Vec<(usize, String)> {
         let (uses, _) = v.counts(s);
         rows(&s.doc, v, &uses).into_iter().map(|r| (r.depth, r.name)).collect()
@@ -1132,6 +1191,192 @@ mod tests {
         assert!(instances(&app, ball.0).iter().any(|p| (p.x - x).abs() < 0.01 && (p.y - y).abs() < 0.01));
     }
 
+    /// The inline rename is a Craft field over the row's name and inside the row: F2 opens it holding the keyboard;
+    /// Enter keeps the typed name in one undo step, Escape drops it, and a click elsewhere keeps it.
+    #[test]
+    fn the_inline_rename_keeps_on_enter_and_click_away_and_drops_on_escape() {
+        let (ctx, mut app) = app();
+        ctx.enable_accesskit();
+        let star = app.s.doc.library.iter().find(|x| x.name == "Star").unwrap().id;
+        let entry = LibraryEntry::Item(LibraryItem::Symbol(star));
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let pass = |app: &mut App, events: Vec<egui::Event>| {
+            let mut input = pointer(pos2(5.0, 935.0), None);
+            input.events.extend(events);
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        for _ in 0..3 {
+            pass(&mut app, Vec::new());
+        }
+        let rename = |app: &mut App, typed: &str, end: Vec<egui::Event>| {
+            app.library.sel = vec![entry];
+            app.library.keys = true;
+            pass(app, vec![key(Key::F2, Modifiers::NONE)]);
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = pass(app, Vec::new());
+            }
+            assert!(app.library.renaming.is_some(), "F2 opens the rename");
+            assert!(ctx.memory(|m| m.focused()).is_some(), "the rename field holds the keyboard");
+            let field = nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Library name")).expect("the rename field is named");
+            let bounds = field.bounds().expect("the rename field has bounds");
+            assert!(bounds.height() <= f64::from(TARGET) - 5.5, "the field fits inside its {TARGET} pt row ({bounds:?})");
+            pass(app, vec![key(Key::A, Modifiers::COMMAND)]);
+            pass(app, vec![egui::Event::Text(typed.to_owned())]);
+            pass(app, end);
+            pass(app, Vec::new());
+            assert!(app.library.renaming.is_none(), "the rename ends");
+        };
+        let name = |app: &App| app.s.doc.entry_name(entry).map(str::to_owned);
+        let steps = app.s.history_len();
+        rename(&mut app, "Comet", vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(name(&app).as_deref(), Some("Comet"), "Enter keeps the typed name");
+        assert_eq!(app.s.history_len(), steps + 1, "one undo step");
+        rename(&mut app, "Nova", vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(name(&app).as_deref(), Some("Comet"), "Escape drops the typed name");
+        assert_eq!(app.s.history_len(), steps + 1, "Escape adds no undo step");
+        let away = pos2(700.0, 400.0);
+        let click = |pressed| egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rename(&mut app, "Nebula", vec![egui::Event::PointerMoved(away), click(true), click(false)]);
+        assert_eq!(name(&app).as_deref(), Some("Nebula"), "a click elsewhere keeps the typed name");
+        app.s.undo().unwrap();
+        assert_eq!(name(&app).as_deref(), Some("Comet"), "undo restores the name before the click-away rename");
+    }
+
+    /// Duplicate Symbol selects the copy for inline renaming and keeps it selected.
+    #[test]
+    fn duplicating_from_a_row_s_menu_keeps_the_copy_selected_as_the_menu_closes() {
+        let (ctx, mut app) = app();
+        ctx.enable_accesskit();
+        let pass = |app: &mut App, events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 940.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let centre = |b: egui::accesskit::Rect| pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let real = |b: &egui::accesskit::Rect| b.width() >= 8.0 && b.height() >= 8.0;
+        let mut nodes = Vec::new();
+        for _ in 0..4 {
+            nodes = pass(&mut app, Vec::new());
+        }
+        let ball = app.s.doc.library.iter().find(|x| x.name == "Ball").map(|x| x.id).expect("the demo has Ball");
+        // The timeline's layer row is "Ball · layer" and comes first in the tree: the Library row alone carries its use count.
+        let row = nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label().is_some_and(|l| l.starts_with("Ball · ") && l.contains(" · used ")) && n.bounds().is_some_and(|b| real(&b)))
+            .and_then(|n| n.bounds())
+            .expect("Ball's Library row is on screen");
+        let at = centre(row);
+        let secondary = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        pass(&mut app, vec![egui::Event::PointerMoved(at), secondary(true)]);
+        pass(&mut app, vec![secondary(false)]);
+        for _ in 0..3 {
+            nodes = pass(&mut app, Vec::new());
+        }
+        assert_eq!(app.library.sel, vec![LibraryEntry::Item(LibraryItem::Symbol(ball))], "the right-click selected the row it opened on");
+        let item = nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Duplicate Symbol") && n.bounds().is_some_and(|b| real(&b)))
+            .and_then(|n| n.bounds())
+            .expect("the row's menu offers Duplicate Symbol");
+        let at = centre(item);
+        let primary = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let steps = app.s.history().undo_len();
+        pass(&mut app, vec![egui::Event::PointerMoved(at), primary(true)]);
+        pass(&mut app, vec![primary(false)]);
+        // Well past the menu's closing transition.
+        for _ in 0..40 {
+            pass(&mut app, Vec::new());
+        }
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_none(), "the menu closed");
+        assert_eq!(app.s.history().undo_len(), steps + 1, "one duplicate in one step");
+        let copy = app
+            .s
+            .doc
+            .library
+            .iter()
+            .find(|x| x.name == "Ball copy")
+            .map(|x| LibraryEntry::Item(LibraryItem::Symbol(x.id)))
+            .expect("Duplicate Symbol made Ball copy");
+        assert_eq!(app.library.sel, vec![copy], "the copy stays selected after the menu closed");
+        assert_eq!(app.library.renaming.as_ref().map(|(e, _, _)| *e), Some(copy), "the copy is the one being renamed");
+    }
+
+    /// The options run in the toolbar alone; the accessibility tree of each pass.
+    fn options_pass(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+        crate::interface::before_input(ctx, 1.0);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 600.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| toolbar(app, ui, true));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("library options accessibility")
+    }
+
+    fn focused_label(tree: &egui::accesskit::TreeUpdate) -> Option<String> {
+        tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_owned))
+    }
+
+    #[test]
+    fn library_options_rove_with_home_and_end_and_enter_runs_the_row() {
+        let (ctx, mut app) = app();
+        ctx.enable_accesskit();
+        let key = |key: Key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        let mut tree = options_pass(&ctx, &mut app, Vec::new());
+        for _ in 0..2 {
+            tree = options_pass(&ctx, &mut app, Vec::new());
+        }
+        let more = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Library options"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("More is named Library options");
+        let at = pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        options_pass(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(true)]);
+        options_pass(&ctx, &mut app, vec![button(false)]);
+        for _ in 0..3 {
+            options_pass(&ctx, &mut app, Vec::new());
+        }
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_some(), "More opened the options menu");
+        options_pass(&ctx, &mut app, key(Key::End));
+        let tree = options_pass(&ctx, &mut app, Vec::new());
+        assert_eq!(focused_label(&tree).as_deref(), Some("Collapse All Folders"), "End gives the keyboard focus to the last row");
+        options_pass(&ctx, &mut app, key(Key::Home));
+        let tree = options_pass(&ctx, &mut app, Vec::new());
+        assert_eq!(focused_label(&tree).as_deref(), Some("Select Unused Items"), "Home gives it to the first row");
+        // Enter on the last row runs it once and closes the menu; the library's own Enter (Place on Stage) does not run.
+        let star = app.s.doc.library.iter().find(|x| x.name == "Star").unwrap().id;
+        app.library.sel = vec![LibraryEntry::Item(LibraryItem::Symbol(star))];
+        app.library.keys = true;
+        app.library.expanded.insert(FolderId(7));
+        options_pass(&ctx, &mut app, key(Key::End));
+        options_pass(&ctx, &mut app, Vec::new());
+        let steps = app.s.history().undo_len();
+        crate::interface::before_input(&ctx, 1.0);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 600.0))),
+            events: key(Key::Enter),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            consume_keys(&mut app, ui.ctx());
+            toolbar(&mut app, ui, true);
+        });
+        out.textures_delta.clear();
+        for _ in 0..3 {
+            options_pass(&ctx, &mut app, Vec::new());
+        }
+        assert!(app.library.expanded.is_empty(), "Collapse All Folders ran");
+        assert_eq!(app.s.history().undo_len(), steps, "nothing was placed");
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_none(), "the menu closed");
+    }
+
     #[test]
     fn a_search_shows_matches_inside_closed_folders() {
         let (s, _, _) = session();
@@ -1140,5 +1385,93 @@ mod tests {
         assert_eq!(names(&s, &mut v), [n(0, "Characters"), n(1, "Ball"), n(0, "Ball copy")]);
         v.filter = "nothing like it".into();
         assert!(names(&s, &mut v).is_empty());
+    }
+
+    /// Right-clicking below the visible Library scroll area (where a scrolled-out row's unclipped
+    /// rectangle lies) must not open that hidden row's context menu or select it.
+    #[test]
+    fn right_clicking_below_scrolled_library_list_does_not_open_hidden_row_menu() {
+        let (ctx, mut app) = app();
+        for i in 0..20 {
+            app.run("library.new_symbol", json!({"name": format!("Item {i:02}"), "kind": "graphic"}));
+        }
+        app.library.sel.clear();
+        let pass = |app: &mut App, events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| panel(app, ui));
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            pass(&mut app, Vec::new());
+        }
+        let list = app.library.list_rect.expect("Library list rect recorded");
+        // Below the visible 200 pt scroll area, right where scrolled-out rows sit unclipped.
+        let outside = pos2(list.center().x, list.bottom() + 24.0);
+        let secondary = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        pass(&mut app, vec![egui::Event::PointerMoved(outside), secondary(outside, true)]);
+        pass(&mut app, vec![secondary(outside, false)]);
+        pass(&mut app, Vec::new());
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_none(), "no menu opened outside the visible list");
+        assert!(app.library.sel.is_empty(), "hidden row was not selected: {:?}", app.library.sel);
+        // Right-clicking a visible row inside the list still opens its context menu.
+        let visible = pos2(list.center().x, list.top() + TARGET * 0.5);
+        pass(&mut app, vec![egui::Event::PointerMoved(visible), secondary(visible, true)]);
+        pass(&mut app, vec![secondary(visible, false)]);
+        pass(&mut app, Vec::new());
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_some(), "visible row opened its menu");
+        assert_eq!(app.library.sel.len(), 1, "visible row was selected");
+    }
+
+    /// A right-button drag started on one Library row and released over another must not open the
+    /// second row's context menu, and a menu flag must not reopen a row's menu after the row
+    /// disappears for a pass and returns.
+    #[test]
+    fn library_row_context_menu_rejects_drag_release_and_stale_open_flag() {
+        let (ctx, mut app) = app();
+        app.library.sel.clear();
+        let pass = |app: &mut App, events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| panel(app, ui));
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            pass(&mut app, Vec::new());
+        }
+        let list = app.library.list_rect.expect("Library list rect recorded");
+        let row_a = pos2(list.center().x, list.top() + TARGET * 0.5);
+        let row_b = pos2(list.center().x, list.top() + TARGET * 1.5);
+        let secondary = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // Right-button press on row A, drag to row B, release on row B: no menu opens.
+        pass(&mut app, vec![egui::Event::PointerMoved(row_a), secondary(row_a, true)]);
+        pass(&mut app, vec![egui::Event::PointerMoved(row_b)]);
+        pass(&mut app, vec![secondary(row_b, false)]);
+        pass(&mut app, Vec::new());
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_none(), "right-button drag released on row B did not open row B's menu");
+        assert!(app.library.sel.is_empty(), "drag release did not select row B: {:?}", app.library.sel);
+        // Genuine right-click on row A opens its menu.
+        pass(&mut app, vec![egui::Event::PointerMoved(row_a), secondary(row_a, true)]);
+        pass(&mut app, vec![secondary(row_a, false)]);
+        pass(&mut app, Vec::new());
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_some(), "genuine right click on row A opened its menu");
+        // Filter out all rows for a pass (simulating switching documents), then restore the row:
+        // the stale menu flag must not reopen the menu when the row comes back.
+        app.library.filter = "no_match_for_any_row".into();
+        pass(&mut app, Vec::new());
+        app.library.filter.clear();
+        pass(&mut app, Vec::new());
+        pass(&mut app, Vec::new());
+        assert!(craft::ui::runtime::overlay::top(&ctx).is_none(), "menu did not reopen after its row disappeared for a pass");
     }
 }

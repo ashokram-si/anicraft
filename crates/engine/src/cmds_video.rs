@@ -3,8 +3,9 @@
 use crate::params::*;
 use crate::video::{self, Options, Prepared, Request, What};
 use crate::{CommandSpec, EngineError, MAX_FRAME, Result, Session};
+use anicraft_doc::library::FolderId;
 use anicraft_doc::video::VideoRef;
-use anicraft_doc::{BitmapId, ColorEffect, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, Paint, Shape, SoundId};
+use anicraft_doc::{Bitmap, BitmapId, ColorEffect, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, Paint, Shape, SoundId};
 use anicraft_geom::{Affine, FillRule};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -208,44 +209,53 @@ fn apply(s: &mut Session, prepared: Prepared) -> Result<Value> {
                 crate::cmds_sound::place(s, &json!({"sound": id.0, "frame": at, "extend": true, "sync": "stream"}))?;
                 sound_id = Some(id.0);
             }
-            crate::cmds_timeline::new_layer(s, &json!({"name": name}))?;
-            let mut keys: Vec<Arc<Keyframe>> = Vec::with_capacity(bitmaps.len() + 1);
-            if at > 0 {
-                keys.push(Arc::new(Keyframe::new(0, at)));
-            }
-            let mut first = None;
             let count = bitmaps.len();
-            for (j, mut b) in bitmaps.into_iter().enumerate() {
-                // Picture `j` shows from frame `at + j × step`, for `step` frames: exactly.
-                let Some(frame) = (j as u32).checked_mul(step).and_then(|d| at.checked_add(d)).filter(|f| *f < MAX_FRAME) else { break };
-                let bid = BitmapId(s.doc.alloc_id());
-                b.id = bid;
-                b.name = format!("{name} {:04}", j + 1);
-                let shape = Shape {
-                    path: Arc::new(anicraft_geom::Path::rect(0.0, 0.0, b.width as f32, b.height as f32)),
-                    fill: Some(Paint::Bitmap { bitmap: bid, repeat: false, matrix: Affine::IDENTITY }),
-                    stroke: None,
-                    fill_rule: FillRule::NonZero,
-                    merge: false,
-                    warp: None, primitive: None,
-                };
-                let eid = ElementId(s.doc.alloc_id());
-                let el = Element { id: eid, name: b.name.clone(), transform: place.mul(&Affine::scale(up, up)), color: ColorEffect::opacity(1.0), kind: ElementKind::Shape(shape) };
-                first.get_or_insert(eid);
-                s.doc.bitmaps.push(Arc::new(b));
-                s.doc.place_entry(anicraft_doc::library::LibraryEntry::Item(anicraft_doc::library::LibraryItem::Bitmap(bid)), folder);
-                let mut key = Keyframe::new(frame, step);
-                key.elements = vec![Arc::new(el)];
-                keys.push(Arc::new(key));
-            }
-            let layer = s.layer_mut(None)?;
-            layer.keyframes = keys;
-            layer.normalize();
-            let lid = layer.id;
-            s.select_only(first);
+            let lid = place_pictures(s, &name, folder, bitmaps, step, |_| place.mul(&Affine::scale(up, up)))?;
             Ok(json!({"mode": "frames", "layer": lid.0, "frames": count, "width": width, "height": height, "step": step, "from": at, "truncated": truncated, "sound": sound_id, "note": note, "memory": plan.memory}))
         }
     }
+}
+
+/// The pictures as a new layer named `name`, from the playhead: empty before it, then one
+/// keyframe of `step` frames a picture, each a rectangle filled with its bitmap where `place`
+/// puts it. The bitmaps go into Library folder `folder`; the first picture is selected.
+pub(crate) fn place_pictures(s: &mut Session, name: &str, folder: Option<FolderId>, bitmaps: Vec<Bitmap>, step: u32, place: impl Fn(&Bitmap) -> Affine) -> Result<LayerId> {
+    let at = s.frame;
+    crate::cmds_timeline::new_layer(s, &json!({"name": name}))?;
+    let mut keys: Vec<Arc<Keyframe>> = Vec::with_capacity(bitmaps.len() + 1);
+    if at > 0 {
+        keys.push(Arc::new(Keyframe::new(0, at)));
+    }
+    let mut first = None;
+    for (j, mut b) in bitmaps.into_iter().enumerate() {
+        // Picture `j` shows from frame `at + j × step`, for `step` frames: exactly.
+        let Some(frame) = (j as u32).checked_mul(step).and_then(|d| at.checked_add(d)).filter(|f| *f <= MAX_FRAME) else { break };
+        let bid = BitmapId(s.doc.alloc_id());
+        b.id = bid;
+        b.name = format!("{name} {:04}", j + 1);
+        let shape = Shape {
+            path: Arc::new(anicraft_geom::Path::rect(0.0, 0.0, b.width as f32, b.height as f32)),
+            fill: Some(Paint::Bitmap { bitmap: bid, repeat: false, matrix: Affine::IDENTITY }),
+            stroke: None,
+            fill_rule: FillRule::NonZero,
+            merge: false,
+            warp: None, primitive: None,
+        };
+        let eid = ElementId(s.doc.alloc_id());
+        let el = Element { id: eid, name: b.name.clone(), transform: place(&b), color: ColorEffect::opacity(1.0), kind: ElementKind::Shape(shape) };
+        first.get_or_insert(eid);
+        s.doc.bitmaps.push(Arc::new(b));
+        s.doc.place_entry(anicraft_doc::library::LibraryEntry::Item(anicraft_doc::library::LibraryItem::Bitmap(bid)), folder);
+        let mut key = Keyframe::new(frame, step);
+        key.elements = vec![Arc::new(el)];
+        keys.push(Arc::new(key));
+    }
+    let layer = s.layer_mut(None)?;
+    layer.keyframes = keys;
+    layer.normalize();
+    let lid = layer.id;
+    s.select_only(first);
+    Ok(lid)
 }
 
 /// A layer's reference video as JSON (`null` without one).

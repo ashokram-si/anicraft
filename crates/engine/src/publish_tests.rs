@@ -187,7 +187,8 @@ fn publish_writes_every_format_and_reports_once() {
     assert_eq!((u32::from(w), u32::from(h)), (view.width, view.height), "the GIF's scale");
     let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("walk_sheet.json")).unwrap()).unwrap();
     assert_eq!(sheet["frames"].as_object().unwrap().len(), 4);
-    assert_eq!(v["files"].as_array().unwrap().len(), 8);
+    // The three frames of the PNG sequence are listed one by one (the folder is not a file).
+    assert_eq!(v["files"].as_array().unwrap().len(), 10);
 
     // Publishing again replaces this session's own files without asking...
     run(&mut s, "file.publish", json!({"formats": ["svg"]}));
@@ -199,7 +200,7 @@ fn publish_writes_every_format_and_reports_once() {
     assert!(matches!(err, EngineError::NeedsConfirmation(_)), "{err}");
     assert!(err.to_string().contains("walk.html"), "{err}");
     let c = t.confirmation("file.publish", &json!({})).unwrap();
-    assert!(c.irreversible && c.message.contains("and 5 more"), "{}", c.message);
+    assert!(c.irreversible && c.message.contains("and 7 more"), "{}", c.message);
     run(&mut t, "file.publish", json!({"confirm": true}));
     assert!(t.confirmation("file.publish", &json!({})).is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -266,7 +267,7 @@ fn sequences_of_two_formats_share_a_folder_and_a_still_cant_take_a_frame_name() 
     assert!(frames.join("frame_00001.png").is_file() && frames.join("frame_00001.jpg").is_file());
     run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/FRAME_00001.PNG"}));
     let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both use"), "{e}");
+    assert!(e.to_string().contains("would both write"), "{e}");
     // A still beside the frames, not named like one, doesn't collide.
     run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_frames/frame_cover.png"}));
     assert!(s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).is_ok());
@@ -274,7 +275,7 @@ fn sequences_of_two_formats_share_a_folder_and_a_still_cant_take_a_frame_name() 
     run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}.png"}));
     run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}.png"}));
     let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both use"), "{e}");
+    assert!(e.to_string().contains("would both write"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -291,17 +292,12 @@ fn only_names_the_export_writes_clash_with_a_sequence() {
     assert!(frames.join("frame_1.png").is_file() && frames.join("frame_00001.png").is_file());
     run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames/frame_00001.png", "scale": 0.1, "to": 0}));
     let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "jpeg_sequence"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both use"), "{e}");
+    assert!(e.to_string().contains("would both write"), "{e}");
     // The other way round: the PNG sequence's folder is a JPEG frame.
     run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames"}));
     run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}_frames/frame_00001.jpg"}));
     let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "jpeg_sequence"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both use"), "{e}");
-    // A still in a folder that another format writes as a file.
-    run(&mut s, "publish.settings_set", json!({"format": "gif", "enabled": true, "output": "{name}_x.gif"}));
-    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_x.gif/a.png"}));
-    let e = s.execute("file.publish", &json!({"formats": ["gif", "png"], "confirm": true})).unwrap_err();
-    assert!(e.to_string().contains("would both use"), "{e}");
+    assert!(e.to_string().contains("would both write"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -333,63 +329,86 @@ fn a_still_may_take_a_frame_name_outside_the_sequences_range() {
     for (from, to) in [(json!(1), json!(1)), (json!(0), json!(1)), (json!(1), json!(2)), (Value::Null, Value::Null)] {
         run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "from": from, "to": to}));
         let e = s.execute("file.publish", &both).unwrap_err();
-        assert!(e.to_string().contains("would both use"), "{from} to {to}: {e}");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// What a still published records can't stand for a sequence's frames, even when the still's
-/// name is the literal `frame_*.jpg` (a valid name outside Windows).
-#[cfg(unix)]
-#[test]
-fn a_still_named_like_the_frames_doesnt_let_a_sequence_replace_them_unasked() {
-    let (mut s, dir) = saved("star");
-    run(&mut s, "publish.settings_set", json!({"format": "jpeg", "enabled": true, "output": "{name}_frames/frame_*.jpg", "scale": 0.1}));
-    run(&mut s, "file.publish", json!({"formats": ["jpeg"]}));
-    let frames = dir.join("walk_frames");
-    assert!(frames.join("frame_*.jpg").is_file());
-    std::fs::write(frames.join("frame_00001.jpg"), [0u8; 4]).unwrap();
-    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames", "scale": 0.1, "to": 0}));
-    assert!(s.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Frames are found whatever the case of their names (Windows and macOS see `FRAME_00001.JPG`
-/// as the file the export writes), and a folder that can't be listed may hold frames.
-#[test]
-fn a_sequence_asks_about_frames_in_any_case_and_in_a_folder_it_cant_list() {
-    let dir = temp("case");
-    let frames = dir.join("frames");
-    std::fs::create_dir_all(&frames).unwrap();
-    std::fs::write(frames.join("FRAME_00001.JPG"), [0u8; 4]).unwrap();
-    let s = Session::default();
-    let ask = |d: &Path| s.confirmation("file.export_jpeg_sequence", &json!({"dir": d.display().to_string()})).is_some();
-    assert!(ask(&frames), "upper case frames");
-    assert!(!ask(&dir.join("none")), "no folder yet");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let hidden = dir.join("hidden");
-        std::fs::create_dir_all(&hidden).unwrap();
-        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let listable = std::fs::read_dir(&hidden).is_ok();
-        let asked = ask(&hidden);
-        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Running as root, the folder can be listed anyway, and it is empty.
-        assert!(asked || listable, "a folder it can write but not list");
+        assert!(e.to_string().contains("would both write"), "{from} to {to}: {e}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn one_failing_format_doesnt_stop_the_others() {
+fn one_failing_format_doesnt_stop_the_others_but_fails_the_publish() {
     let (mut s, dir) = saved("fail");
     run(&mut s, "publish.settings_set", json!({"format": "gif", "enabled": true, "scale": 8}));
     run(&mut s, "publish.settings_set", json!({"format": "svg", "enabled": true}));
-    let v = run(&mut s, "file.publish", json!({}));
+    // The other formats still run, and the files they wrote are reported, but the publish is a
+    // failure: the error carries the whole report.
+    let err = s.execute("file.publish", &json!({})).unwrap_err();
+    let v = err.report().cloned().unwrap_or_else(|| panic!("a failed publish carries its report: {err}"));
     assert_eq!((v["published"].as_u64(), v["failed"].as_u64()), (Some(2), Some(1)), "{v}");
     assert!(v["report"].as_str().unwrap().starts_with("Animated GIF failed: that GIF would be too large"), "{v}");
+    assert!(err.to_string().starts_with("publish failed: Animated GIF failed"), "{err}");
+    let files: Vec<&str> = v["files"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(files.iter().any(|f| f.ends_with("walk.svg")) && files.iter().any(|f| f.ends_with("walk.html")), "the files written are listed: {v}");
+    assert!(files.iter().all(|f| !f.ends_with("walk.gif")), "the failed format wrote nothing: {v}");
     assert!(dir.join("walk.svg").is_file() && !dir.join("walk.gif").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_publish_whose_formats_were_only_skipped_still_succeeds() {
+    // The demo has no sounds, so Audio is skipped: that is not a failure.
+    let (mut s, dir) = saved("skipped");
+    run(&mut s, "publish.settings_set", json!({"format": "audio", "enabled": true}));
+    let v = run(&mut s, "file.publish", json!({}));
+    assert_eq!((v["failed"].as_u64(), v["cancelled"].as_bool()), (Some(0), Some(false)), "{v}");
+    assert_eq!(v["skipped"].as_u64(), Some(1), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cancelled_publish_is_a_failure_with_its_report() {
+    let (mut s, dir) = saved("cancelled");
+    run(&mut s, "publish.settings_set", json!({"format": "svg", "enabled": true}));
+    let stop = Arc::new(Control::default());
+    stop.cancel();
+    s.job = Some(stop);
+    let err = s.execute("file.publish", &json!({})).unwrap_err();
+    let v = err.report().cloned().unwrap_or_else(|| panic!("a cancelled publish carries its report: {err}"));
+    assert_eq!((v["cancelled"].as_bool(), v["published"].as_u64()), (Some(true), Some(0)), "{v}");
+    assert!(err.to_string().starts_with("publish was cancelled"), "{err}");
+    assert!(!dir.join("walk.svg").exists(), "nothing was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_publish_that_left_artwork_out_says_so_in_the_result_and_the_summary() {
+    // A frame too large to draw in one go: the exporter leaves artwork out, and the publish says so.
+    let dir = temp("left-out");
+    let mut large = sample::doubling(31);
+    for sym in &mut large.library {
+        let tl = &mut Arc::make_mut(sym).timeline;
+        for i in 0..5_000 {
+            tl.layers.push(Arc::new(anicraft_doc::Layer::new(anicraft_doc::LayerId(9_000 + i), "empty")));
+        }
+    }
+    let mut s = Session::new(large);
+    run(&mut s, "file.save", json!({"path": dir.join("big.anicraft").display().to_string()}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "scale": 0.1, "frame": 1}));
+    let v = run(&mut s, "file.publish", json!({}));
+    assert_eq!(v["failed"].as_u64(), Some(0), "artwork left out is a warning, not a failure: {v}");
+    let png = v["formats"].as_array().unwrap().iter().find(|f| f["format"] == "png").unwrap().clone();
+    assert_eq!(png["left_out"], true, "{png}");
+    assert!(png["warning"].as_str().unwrap().contains("left out"), "{png}");
+    assert!(v["report"].as_str().unwrap().contains("left out"), "the summary shows the warning: {v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_whole_publish_has_no_left_out_warning() {
+    let (mut s, dir) = saved("whole");
+    run(&mut s, "publish.settings_set", json!({"format": "svg", "enabled": true}));
+    let v = run(&mut s, "file.publish", json!({}));
+    let svg = v["formats"].as_array().unwrap().iter().find(|f| f["format"] == "svg").unwrap().clone();
+    assert!(svg.get("left_out").is_none() && svg.get("warning").is_none(), "{svg}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

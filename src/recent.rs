@@ -3,6 +3,7 @@
 //! (`anicraft_engine::cmds_recent`): `file.open` and `file.save` add to it, the `prefs.recent_*`
 //! commands change it, and the window copies it into the preferences whenever it changes.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::platform;
 use crate::theme::{Type, text};
@@ -109,23 +110,23 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
     ui.set_min_width(320.0);
     let list = entries(app);
     if list.is_empty() {
-        ui.label(text(Type::Caption, tr!("No recent files yet. Documents you open or save show here.")));
+        ui.caption(text(Type::Caption, tr!("No recent files yet. Documents you open or save show here.")));
         return;
     }
     let mut act: Option<(&'static str, serde_json::Value)> = None;
     let mut last_pinned = list.first().is_some_and(|(_, e, _)| e.pinned);
     if last_pinned {
-        ui.label(text(Type::Caption, tr!("Pinned")));
+        ui.caption(text(Type::Caption, tr!("Pinned")));
     }
     for (i, e, missing) in &list {
         if last_pinned && !e.pinned {
-            ui.separator();
+            ui.rule();
             last_pinned = false;
         }
         let name = display_name(&e.path);
         ui.horizontal(|ui| {
             let label = if *missing { tr!("{name} (missing)", name = name) } else { name.clone() };
-            let r = ui.add_enabled(!*missing, egui::Button::new(label).min_size(egui::vec2(200.0, 0.0)));
+            let r = ui.add_enabled(!*missing, crate::interface::Action::new(label).min_size(egui::vec2(200.0, 0.0)));
             let tip = e.path.display().to_string();
             let r = if *missing { r.on_disabled_hover_text(tr!("{path} is no longer there", path = tip)) } else { r.on_hover_text(tip) };
             if r.clicked() {
@@ -133,17 +134,17 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if *missing {
-                    if ui.small_button(tr!("Remove")).on_hover_text(tr!("Take it off the list")).clicked() {
+                    if ui.compact_action(tr!("Remove")).on_hover_text(tr!("Take it off the list")).clicked() {
                         act = Some(("prefs.recent_remove", json!({"index": i})));
                     }
-                } else if ui.small_button(if e.pinned { tr!("Unpin") } else { tr!("Pin") }).on_hover_text(if e.pinned { tr!("Let it move down the list again") } else { tr!("Keep it at the top of the list") }).clicked() {
+                } else if ui.compact_action(if e.pinned { tr!("Unpin") } else { tr!("Pin") }).on_hover_text(if e.pinned { tr!("Let it move down the list again") } else { tr!("Keep it at the top of the list") }).clicked() {
                     act = Some(("prefs.recent_pin", json!({"index": i})));
                 }
             });
         });
     }
-    ui.separator();
-    if ui.button(tr!("Clear Recent Files")).on_hover_text(tr!("Pinned files stay")).clicked() {
+    ui.rule();
+    if ui.action(tr!("Clear Recent Files")).on_hover_text(tr!("Pinned files stay")).clicked() {
         act = Some(("prefs.recent_clear", json!({})));
     }
     if let Some((id, params)) = act {

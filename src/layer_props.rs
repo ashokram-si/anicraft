@@ -8,10 +8,14 @@
 //! shows the first one's values, says "mixed" where they differ, and OK sets what was changed
 //! in the dialog on every one of them. A name is one layer's, so the Name field is off.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DIALOG, T, Type, form_row, text, to_color32};
 use anicraft_engine::doc::{LayerId, LayerKind, MAX_LAYER_HEIGHT, Rgba};
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Gap, Props as _, ShowContainer as _};
+use craft::ui::layout_components::{Row, Stack};
 use egui::Key;
 use serde_json::{Value, json};
 
@@ -124,7 +128,7 @@ fn type_label(ty: &str) -> &'static str {
 /// "mixed" after a row whose value differs across the dialog's layers, until it is changed here.
 fn mixed_note(ui: &mut egui::Ui, d: &LayerPropsDialog, keys: &[&str]) {
     if keys.iter().any(|k| d.mixed.iter().any(|m| m == k) && !d.touched.iter().any(|t| t == k)) {
-        ui.label(text(Type::Caption, tr!("mixed")).color(T.text_faint)).on_hover_text(tr!("The selected layers differ here; it shows the first one's. A change applies to all of them"));
+        ui.caption(text(Type::Caption, tr!("mixed")).color(T.text_faint)).on_hover_text(tr!("The selected layers differ here; it shows the first one's. A change applies to all of them"));
     }
 }
 
@@ -152,28 +156,25 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         if several {
             // Several layers: what OK does, and no name (a name is one layer's).
             let n = d.layers.len();
-            ui.label(text(Type::Caption, trn!("{n} layer selected: what you change here is set on it.", "{n} layers selected: what you change here is set on all of them.", n)));
+            ui.caption(text(Type::Caption, trn!("{n} layer selected: what you change here is set on it.", "{n} layers selected: what you change here is set on all of them.", n)));
             form_row(ui, FORM_LABEL_DIALOG, tr!("Name"), |ui| {
                 let mut names = trn!("{n} layer", "{n} layers", n);
-                ui.add_enabled(false, egui::TextEdit::singleline(&mut names).desired_width(f32::INFINITY)).named(tr!("Layer name")).on_disabled_hover_text(tr!("A name is one layer's: open Layer Properties with one layer selected to rename it"));
+                ui.add_enabled(false, crate::interface::Input::new(&mut names).desired_width(f32::INFINITY).name(tr!("Layer name"))).on_disabled_hover_text(tr!("A name is one layer's: open Layer Properties with one layer selected to rename it"));
             });
         } else {
             form_row(ui, FORM_LABEL_DIALOG, tr!("Name"), |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY)).named(tr!("Layer name"));
-                if d.focus {
-                    crate::theme::focus_selected(ui, &r, &d.name);
-                    d.focus = false;
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                let r = ui.add(crate::interface::Input::new(&mut d.name).desired_width(f32::INFINITY).name(tr!("Layer name")).focus_selected_once(d.focus));
+                d.focus &= !crate::interface::holds_focus(&r);
+                if crate::interface::entered(&r) {
                     submit = true;
                 }
             });
         }
         form_row(ui, FORM_LABEL_DIALOG, tr!("Layer"), |ui| {
             let r = crate::theme::checkbox(ui, &mut d.visible, tr!("Show"));
-            if several && d.focus {
+            if several && d.focus && ui.is_visible() && !ui.is_sizing_pass() {
                 // With no name to type, the keyboard starts on the first thing to set.
-                r.request_focus();
+                crate::interface::focus(&r);
                 d.focus = false;
             }
             crate::theme::checkbox(ui, &mut d.locked, tr!("Lock"));
@@ -181,41 +182,47 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Type"), |ui| {
             if fixed {
-                ui.label(text(Type::Body, type_label(&d.ty)));
+                ui.caption(text(Type::Body, type_label(&d.ty)));
                 return;
             }
+            let masked = can_mask || d.ty == "masked";
+            let guided = can_guide || d.ty == "guided";
+            // Keep the note below the options.
             ui.vertical(|ui| {
-                for (k, name) in types() {
-                    let allowed = match k {
-                        "masked" => can_mask || d.ty == k,
-                        "guided" => can_guide || d.ty == k,
-                        _ => true,
-                    };
-                    let r = ui.add_enabled(allowed, egui::RadioButton::new(d.ty == k, name));
-                    let r = if allowed {
-                        r
-                    } else if k == "masked" {
-                        r.on_disabled_hover_text(tr!("Only a layer right under a mask layer can be masked"))
-                    } else {
-                        r.on_disabled_hover_text(tr!("Only a layer right under a motion guide can be guided"))
-                    };
-                    if r.clicked() {
-                        d.ty = k.to_string();
-                    }
-                }
+                RadioGroup::new(tr!("Type"), Bind::bound(&mut d.ty)).show(ui, |ui, _| {
+                    // Use a 28 pt row and a 6 pt gap between options.
+                    Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                        for (k, name) in types() {
+                            let allowed = match k {
+                                "masked" => masked,
+                                "guided" => guided,
+                                _ => true,
+                            };
+                            let r = crate::interface::radio(ui, Radio::new(k.to_owned()).label(name).enabled(allowed));
+                            if !allowed {
+                                crate::interface::disabled_radio_reason(&r, if k == "masked" {
+                                    tr!("Only a layer right under a mask layer can be masked")
+                                } else {
+                                    tr!("Only a layer right under a motion guide can be guided")
+                                });
+                            }
+                        }
+                    });
+                });
                 mixed_note(ui, d, &["type"]);
             });
         });
         if d.ty == "mask" {
             form_row(ui, FORM_LABEL_DIALOG, tr!("Mask type"), |ui| {
-                ui.horizontal(|ui| {
-                    for (k, name, what) in mask_types() {
-                        if ui.radio(d.mask == k, name).on_hover_text(what).clicked() {
-                            d.mask = k.to_string();
+                RadioGroup::new(tr!("Mask type"), Bind::bound(&mut d.mask)).show(ui, |ui, _| {
+                    // Leave 8 pt between options to keep each label closer to its own radio.
+                    Row::new().gap(Gap::Inline).show(ui, |ui, _| {
+                        for (k, name, what) in mask_types() {
+                            crate::interface::radio(ui, Radio::new(k.to_owned()).label(name)).on_hover_text(what);
                         }
-                    }
-                    mixed_note(ui, d, &["mask"]);
+                    });
                 });
+                mixed_note(ui, d, &["mask"]);
             });
         }
         form_row(ui, FORM_LABEL_DIALOG, tr!("Outline colour"), |ui| {
@@ -239,22 +246,22 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 let tip = tr!("How strongly the layer shows, in the movie and every export. Its artwork fades together, so overlapping parts don't show through each other; a folder fades the layers in it");
                 // A slider to drag and a field to type in, each with its own name.
                 ui.add(egui::Slider::new(&mut d.opacity, 0.0..=100.0).show_value(false)).on_hover_text(tip).set_name(tr!("Layer opacity"));
-                ui.add(egui::DragValue::new(&mut d.opacity).range(0.0..=100.0).suffix(" %").speed(1.0).max_decimals(0)).on_hover_text(tip).set_name(tr!("Layer opacity (percent)"));
+                ui.add(crate::interface::Number::new(&mut d.opacity).range(0.0..=100.0).suffix(" %").speed(1.0).max_decimals(0)).on_hover_text(tip).set_name(tr!("Layer opacity (percent)"));
                 mixed_note(ui, d, &["opacity"]);
             });
         }
         if let Some((path, missing)) = &video {
             form_row(ui, FORM_LABEL_DIALOG, tr!("Reference video"), |ui| {
                 ui.vertical(|ui| {
-                    ui.add(egui::Label::new(text(Type::Data, path.as_str())).truncate()).on_hover_text(path.as_str());
+                    crate::interface::selectable_caption(ui, Type::Data, path.as_str(), crate::interface::TextTone::Normal, egui::TextWrapMode::Truncate).on_hover_text(path.as_str());
                     if *missing {
-                        ui.label(text(Type::Caption, tr!("This file is missing. Relink it to show the video again.")).color(T.error));
+                        ui.selectable_caption(Type::Caption, tr!("This file is missing. Relink it to show the video again."), crate::interface::TextTone::Error);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(tr!("Relink…")).on_hover_text(tr!("Choose the video file again: where it moved to, or another video")).clicked() {
+                        if ui.action(tr!("Relink…")).on_hover_text(tr!("Choose the video file again: where it moved to, or another video")).clicked() {
                             relink = true;
                         }
-                        if ui.button(tr!("Remove Video")).on_hover_text(tr!("The layer stays; it no longer shows a video")).clicked() {
+                        if ui.action(tr!("Remove Video")).on_hover_text(tr!("The layer stays; it no longer shows a video")).clicked() {
                             remove_video = true;
                         }
                     });
@@ -262,12 +269,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             });
         }
         form_row(ui, FORM_LABEL_DIALOG, tr!("Layer height"), |ui| {
-            egui::ComboBox::from_id_salt("layer_props_height")
+            crate::interface::Picker::new("layer_props_height")
                 .width(96.0)
                 .selected_text(text(Type::Data, format!("{} %", u32::from(d.height) * 100)))
                 .show_ui(ui, |ui| {
                     for h in 1..=MAX_LAYER_HEIGHT {
-                        if ui.selectable_label(d.height == h, text(Type::Data, format!("{} %", u32::from(h) * 100))).clicked() {
+                        if ui.choice(d.height == h, text(Type::Data, format!("{} %", u32::from(h) * 100))).clicked() {
                             d.height = h;
                         }
                     }
@@ -277,13 +284,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             mixed_note(ui, d, &["height"]);
         });
         // Effects are set where they show while they change (ADR 0141).
-        ui.label(text(Type::Caption, tr!("A layer's colour effect, blend mode and filters are in Properties, under Layer effects.")));
+        ui.caption(text(Type::Caption, tr!("A layer's colour effect, blend mode and filters are in Properties, under Layer effects.")));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(tr!("OK")).clicked() {
+            if ui.action(tr!("OK")).clicked() {
                 submit = true;
             }
-            if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if ui.action(tr!("Cancel")).clicked() || (!crate::interface::any_popup_open(ctx) && ui.input(|i| i.key_pressed(Key::Escape))) {
                 cancel = true;
             }
         });
@@ -446,6 +453,49 @@ mod tests {
         let other = tl_other(&app, &ids);
         open(&mut app, Some(other));
         assert_eq!(app.layer_props.as_ref().unwrap().layers, vec![other]);
+    }
+
+    /// Keep 8 pt between Mask type options when they fit on one row.
+    #[test]
+    fn mask_type_radios_stand_item_spacing_apart() {
+        use egui::accesskit::Role;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::new(sample::demo()), Some(std::path::PathBuf::from("unused.png")));
+        let id = app.s.layer;
+        app.s.execute("layer.set_properties", &json!({"layer": id.0, "type": "mask"})).unwrap();
+        open(&mut app, Some(id));
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |_| window(&mut app, &ctx));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        }
+        let find = |role: Role, text: &str| {
+            nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.role() == role && (n.label() == Some(text) || (n.label().is_none() && n.value() == Some(text))))
+                .and_then(|n| n.bounds())
+                .unwrap_or_else(|| panic!("no {role:?} '{text}'"))
+        };
+        let item = ctx.global_style().spacing.item_spacing.x as f64;
+        for (this, next) in [("Shape", "Alpha"), ("Alpha", "Luminance")] {
+            let (radio, text, after) = (find(Role::RadioButton, this), find(Role::Label, this), find(Role::RadioButton, next));
+            assert!(((radio.y0 + radio.y1) - (after.y0 + after.y1)).abs() <= 2.0, "{this} and {next} on one line: {radio:?} {after:?}");
+            let gap = after.x0 - text.x1;
+            assert!(
+                (gap - item).abs() <= 0.5,
+                "{this}'s text ends the item spacing ({item}) before the {next} radio: {gap:.1} ({text:?} -> {after:?})"
+            );
+            assert!(
+                gap >= text.x0 - radio.x1 - 0.5,
+                "{this}'s text is no nearer the next radio than its own: own {:.1} next {gap:.1}",
+                text.x0 - radio.x1
+            );
+        }
     }
 
     /// A layer of the demo that is not one of `ids`.

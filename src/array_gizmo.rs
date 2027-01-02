@@ -543,7 +543,7 @@ fn on_segment(p: Pos2, a: Pos2, b: Pos2) -> bool {
 
 fn editable(app: &App, ui: &Ui) -> bool {
     app.array_panel.gizmo_editable() && !app.modal_open() && app.palette.is_none()
-        && !egui::Popup::is_any_open(ui.ctx()) && app.dock_view.drag.is_none()
+        && !crate::interface::any_popup_open(ui.ctx()) && app.dock_view.drag.is_none()
 }
 
 pub(crate) fn wheel(app: &mut App, ui: &Ui, pointer: Option<Pos2>, project: impl FnOnce(&App) -> Option<Affine>) -> bool {
@@ -590,6 +590,8 @@ pub(crate) fn input(app: &mut App, ui: &mut Ui, canvas: Rect, to_screen: Option<
     let to_stage = to_screen.inverse()?;
     // egui hits rectangles; resolve the actual circles and segment at the original press.
     let response = ui.interact(canvas, Id::unique("array_stage_gizmo"), Sense::drag());
+    // The drag surface is a pointer target: name it, so assistive tech does not meet an unnamed, role-less node over the stage.
+    crate::a11y::surface(ui, &response, tr!("Array placement handles"));
     if response.drag_started_by(PointerButton::Primary)
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
         && let Some(grip) = overlay.hit(press)

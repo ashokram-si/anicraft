@@ -198,6 +198,16 @@ anicraft-cli exec shot010.anicraft file.publish '{"confirm": true}'
 `confirm` lets it replace files left by an earlier publish. The result is the same report the
 app shows: what each format wrote, skipped or why it failed.
 
+A publish that fails is a failure for the caller too. If any format failed, or the publish was
+cancelled, the command exits with status 1 (the same as any failed command), the assistant tool
+result is marked as an error, and `serve` answers with `"ok": false`. The full report is still
+printed: on the command line it is written to standard output before the error, and in `serve`
+and the assistant tools it comes with the error as `report`. Its `files` list the files the
+formats that finished wrote, so a partial publish shows what did get made; files a failed or
+cancelled format wrote part-way (the frames of a stopped sequence, say) stay on disk but are
+not listed. A format that was skipped (video in a browser, audio with no sounds) is not a
+failure.
+
 ## Batch jobs for pipelines
 
 Because each call is a plain process with JSON in and out, AniCraft fits into any build system,

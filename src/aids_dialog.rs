@@ -4,6 +4,7 @@
 //! moved and deleted from the keyboard. Each dialog works on a copy: OK applies it as one undo
 //! step, Cancel (or Esc) leaves everything as it was.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DIALOG, Type, form_row, text, with_type};
@@ -93,12 +94,12 @@ impl GuideAccuracy for Accuracy {
 }
 
 fn accuracy_combo(ui: &mut egui::Ui, id: &str, a: &mut Accuracy, choices: &[Accuracy]) {
-    egui::ComboBox::from_id_salt(id)
+    crate::interface::Picker::new(id)
         .width(160.0)
         .selected_text(crate::i18n::t(a.label()))
         .show_ui(ui, |ui| {
             for c in choices {
-                if ui.selectable_label(a == c, crate::i18n::t(c.label())).clicked() {
+                if ui.choice(a == c, crate::i18n::t(c.label())).clicked() {
                     *a = *c;
                 }
             }
@@ -114,10 +115,10 @@ fn buttons(ui: &mut egui::Ui) -> (bool, bool) {
     let (mut ok, mut cancel) = (false, false);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if ui.button(tr!("OK")).clicked() {
+        if ui.action(tr!("OK")).clicked() {
             ok = true;
         }
-        if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if ui.action(tr!("Cancel")).clicked() || (!crate::interface::any_popup_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape))) {
             cancel = true;
         }
     });
@@ -126,7 +127,7 @@ fn buttons(ui: &mut egui::Ui) -> (bool, bool) {
 
 fn spacing_field(ui: &mut egui::Ui, v: &mut f32, name: &str) {
     use anicraft_engine::doc::aids::{GRID_MAX, GRID_MIN};
-    with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(v).range(GRID_MIN..=GRID_MAX).suffix(" px").speed(0.5).max_decimals(2)).named(name));
+    with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(v).live().range(GRID_MIN..=GRID_MAX).suffix(" px").speed(0.5).max_decimals(2).name(name)));
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {
@@ -184,10 +185,10 @@ fn guides_window(app: &mut App, ctx: &egui::Context) {
             });
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Snap accuracy"), |ui| accuracy_combo(ui, "guide_accuracy", &mut d.accuracy, &[Accuracy::Close, Accuracy::Normal, Accuracy::Distant]));
-        ui.separator();
-        ui.label(text(Type::Heading, tr!("Guides in this scene")));
+        ui.rule();
+        ui.caption(text(Type::Heading, tr!("Guides in this scene")));
         if d.guides.is_empty() {
-            ui.label(text(Type::Caption, tr!("None yet. Add one below, or drag one from a ruler (View › Rulers).")));
+            ui.caption(text(Type::Caption, tr!("None yet. Add one below, or drag one from a ruler (View › Rulers).")));
         }
         let mut remove = None;
         egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
@@ -196,8 +197,8 @@ fn guides_window(app: &mut App, ctx: &egui::Context) {
                     let axis = axis_label(g.axis);
                     ui.add_sized([FORM_LABEL_DIALOG - 8.0, crate::theme::TARGET], egui::Label::new(text(Type::Label, axis)));
                     let name = tr!("{axis} guide {n} position", axis = axis, n = i + 1);
-                    with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut g.at).range(-anicraft_engine::doc::GUIDE_REACH..=anicraft_engine::doc::GUIDE_REACH).suffix(" px").speed(1.0).max_decimals(2)).named(&name));
-                    if ui.button(tr!("Delete")).on_hover_text(tr!("Delete this guide")).named(&tr!("Delete {axis} guide {n}", axis = axis, n = i + 1)).clicked() {
+                    with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut g.at).live().range(-anicraft_engine::doc::GUIDE_REACH..=anicraft_engine::doc::GUIDE_REACH).suffix(" px").speed(1.0).max_decimals(2).name(&name)));
+                    if ui.action(tr!("Delete")).on_hover_text(tr!("Delete this guide")).named(&tr!("Delete {axis} guide {n}", axis = axis, n = i + 1)).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -207,26 +208,26 @@ fn guides_window(app: &mut App, ctx: &egui::Context) {
             d.guides.remove(i);
         }
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("new_guide_axis")
+            crate::interface::Picker::new("new_guide_axis")
                 .width(FORM_LABEL_DIALOG - 16.0)
                 .selected_text(axis_label(d.new_axis))
                 .show_ui(ui, |ui| {
                     for a in [GuideAxis::Horizontal, GuideAxis::Vertical] {
-                        if ui.selectable_label(d.new_axis == a, axis_label(a)).clicked() {
+                        if ui.choice(d.new_axis == a, axis_label(a)).clicked() {
                             d.new_axis = a;
                         }
                     }
                 })
                 .response
                 .set_name(tr!("New guide direction"));
-            let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.new_at).range(-anicraft_engine::doc::GUIDE_REACH..=anicraft_engine::doc::GUIDE_REACH).suffix(" px").speed(1.0).max_decimals(2)).named(tr!("New guide position")));
+            let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.new_at).live().range(-anicraft_engine::doc::GUIDE_REACH..=anicraft_engine::doc::GUIDE_REACH).suffix(" px").speed(1.0).max_decimals(2).name(tr!("New guide position"))));
             if d.focus_new {
                 r.request_focus();
                 d.focus_new = false;
             }
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let full = d.guides.len() >= MAX_GUIDES;
-            if (ui.add_enabled(!full, egui::Button::new(tr!("Add guide"))).on_hover_text(tr!("Horizontal guides are at y, vertical ones at x, in stage pixels from its top-left corner")).clicked() || (enter && !full))
+            if (ui.add_enabled(!full, crate::interface::Action::new(tr!("Add guide"))).on_hover_text(tr!("Horizontal guides are at y, vertical ones at x, in stage pixels from its top-left corner")).clicked() || (enter && !full))
                 && let Some(g) = Guide::new(d.new_axis, d.new_at)
             {
                 d.guides.push(g);

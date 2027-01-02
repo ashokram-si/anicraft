@@ -895,8 +895,12 @@ fn frame_menu_names_include_the_translated_verb_only_in_context_menus() {
         for (id, noun, phrase) in cases {
             let label = if context { t(phrase) } else { t_cmd(id, noun) };
             let shortcut = crate::platform::shortcut_label(app.keymap.primary(id).unwrap());
-            let expected = format!("{label} {shortcut}");
-            assert!(nodes.iter().any(|(_, node)| node.label() == Some(expected.as_str())), "missing {expected}");
+            let item = nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.role() == egui::accesskit::Role::MenuItem && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            assert_eq!(item.keyboard_shortcut(), Some(shortcut.as_str()), "{label}");
         }
     }
 }

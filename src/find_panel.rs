@@ -4,6 +4,7 @@
 //! (F3) or Find Previous (Shift+F3) goes there (`find.goto`); Replace and Replace All are
 //! `find.replace`, one undo step each. The list draws only the rows in view.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{T, TARGET, Type, color, font, text};
@@ -269,17 +270,14 @@ fn query_rows(app: &mut App, ui: &mut egui::Ui) -> bool {
     match app.find.kind {
         Kind::Text => {
             row(ui, tr!("Find"), &mut |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut app.find.text).desired_width(w).hint_text(tr!("Text to find"))).named(tr!("Text to find"));
-                if app.find.focus {
-                    r.request_focus();
-                    app.find.focus = false;
-                }
-                app.find.in_field |= r.has_focus();
-                enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let r = ui.add(crate::interface::Input::new(&mut app.find.text).desired_width(w).hint_text(tr!("Text to find")).name(tr!("Text to find")).focus_once(app.find.focus));
+                app.find.in_field = craft::ui::runtime::focus::is_focused(&r.ctx, r.id);
+                app.find.focus &= !app.find.in_field;
+                enter |= crate::interface::entered(&r);
             });
             row(ui, tr!("Replace with"), &mut |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).named(tr!("Replace with"));
-                app.find.in_field |= r.has_focus();
+                let r = ui.add(crate::interface::Input::new(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).named(tr!("Replace with"));
+                app.find.in_field |= craft::ui::runtime::focus::is_focused(&r.ctx, r.id);
             });
         }
         Kind::Font => {
@@ -295,11 +293,11 @@ fn query_rows(app: &mut App, ui: &mut egui::Ui) -> bool {
         Kind::Color => {
             row(ui, tr!("Find"), &mut |ui| {
                 crate::colour::button(ui, &mut app.find.color).named(tr!("Colour to find"));
-                ui.label(text(Type::Data, format!("#{:02x}{:02x}{:02x}", app.find.color[0], app.find.color[1], app.find.color[2])));
+                ui.caption(text(Type::Data, format!("#{:02x}{:02x}{:02x}", app.find.color[0], app.find.color[1], app.find.color[2])));
             });
             row(ui, tr!("Replace with"), &mut |ui| {
                 crate::colour::button(ui, &mut app.find.with_color).named(tr!("Colour to replace with"));
-                ui.label(text(Type::Data, format!("#{:02x}{:02x}{:02x}", app.find.with_color[0], app.find.with_color[1], app.find.with_color[2])));
+                ui.caption(text(Type::Data, format!("#{:02x}{:02x}{:02x}", app.find.with_color[0], app.find.with_color[1], app.find.with_color[2])));
             });
         }
         Kind::Symbol | Kind::Sound | Kind::Bitmap => {
@@ -324,12 +322,12 @@ fn doc_fonts(doc: &anicraft_engine::doc::Document) -> Vec<String> {
 
 fn font_combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[String], name: &str, w: f32) {
     let shown = if value.is_empty() { tr!("Choose a font").to_string() } else { value.clone() };
-    egui::ComboBox::from_id_salt(id).width(w).selected_text(shown).show_ui(ui, |ui| {
+    crate::interface::Picker::new(id).width(w).selected_text(shown).show_ui(ui, |ui| {
         if options.is_empty() {
-            ui.label(text(Type::Caption, tr!("No text uses a font yet")));
+            ui.caption(text(Type::Caption, tr!("No text uses a font yet")));
         }
         for f in options.iter().take(2_000) {
-            if ui.selectable_label(f == value, f.as_str()).clicked() {
+            if ui.choice(f == value, f.as_str()).clicked() {
                 value.clone_from(f);
             }
         }
@@ -351,12 +349,12 @@ fn library_items(app: &App, kind: Kind) -> Vec<(u64, String)> {
 
 fn item_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<u64>, items: &[(u64, String)], name: &str, w: f32) {
     let shown = value.and_then(|v| items.iter().find(|(i, _)| *i == v)).map_or_else(|| tr!("Choose from the Library").to_string(), |(_, n)| n.clone());
-    egui::ComboBox::from_id_salt(id).width(w).selected_text(shown).show_ui(ui, |ui| {
+    crate::interface::Picker::new(id).width(w).selected_text(shown).show_ui(ui, |ui| {
         if items.is_empty() {
-            ui.label(text(Type::Caption, tr!("The Library has none")));
+            ui.caption(text(Type::Caption, tr!("The Library has none")));
         }
         for (i, n) in items {
-            if ui.selectable_label(*value == Some(*i), n.as_str()).clicked() {
+            if ui.choice(*value == Some(*i), n.as_str()).clicked() {
                 *value = Some(*i);
             }
         }
@@ -368,11 +366,11 @@ fn item_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<u64>, items: &[(u6
 fn panel(app: &mut App, ui: &mut egui::Ui) {
     // What to find, and where.
     ui.horizontal(|ui| {
-        ui.label(text(Type::Label, tr!("Search for")));
+        ui.caption(text(Type::Label, tr!("Search for")));
         let before = app.find.kind;
-        egui::ComboBox::from_id_salt("find_kind").width(110.0).selected_text(crate::i18n::t(kind_label(app.find.kind))).show_ui(ui, |ui| {
+        crate::interface::Picker::new("find_kind").width(110.0).selected_text(crate::i18n::t(kind_label(app.find.kind))).show_ui(ui, |ui| {
             for k in Kind::ALL {
-                ui.selectable_value(&mut app.find.kind, k, crate::i18n::t(kind_label(k)));
+                ui.choose(&mut app.find.kind, k, crate::i18n::t(kind_label(k)));
             }
         })
         .response
@@ -380,11 +378,11 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
         if app.find.kind != before {
             app.find.current = None;
         }
-        ui.label(text(Type::Label, tr!("in")));
+        ui.caption(text(Type::Label, tr!("in")));
         let scope = if app.find.document { tr!("The whole document") } else { tr!("This scene") };
-        egui::ComboBox::from_id_salt("find_scope").width(150.0).selected_text(scope).show_ui(ui, |ui| {
-            ui.selectable_value(&mut app.find.document, false, tr!("This scene")).on_hover_text(tr!("The current scene and every symbol in it"));
-            ui.selectable_value(&mut app.find.document, true, tr!("The whole document")).on_hover_text(tr!("Every scene, and every symbol in the Library"));
+        crate::interface::Picker::new("find_scope").width(150.0).selected_text(scope).show_ui(ui, |ui| {
+            ui.choose(&mut app.find.document, false, tr!("This scene")).on_hover_text(tr!("The current scene and every symbol in it"));
+            ui.choose(&mut app.find.document, true, tr!("The whole document")).on_hover_text(tr!("Every scene, and every symbol in the Library"));
         })
         .response
         .set_name(tr!("Where to search"));
@@ -395,27 +393,27 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
     match app.find.kind {
         Kind::Text => {
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut app.find.opts.match_case, tr!("Match case"));
-                ui.checkbox(&mut app.find.opts.whole_word, tr!("Whole word"));
-                ui.checkbox(&mut app.find.opts.regex, tr!("Regular expression")).on_hover_text(tr!("A pattern such as h.llo or \\d+ (Rust regex syntax; runs in linear time)"));
+                ui.check(&mut app.find.opts.match_case, tr!("Match case"));
+                ui.check(&mut app.find.opts.whole_word, tr!("Whole word"));
+                ui.check(&mut app.find.opts.regex, tr!("Regular expression")).on_hover_text(tr!("A pattern such as h.llo or \\d+ (Rust regex syntax; runs in linear time)"));
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(text(Type::Label, tr!("Look in")));
+                ui.caption(text(Type::Label, tr!("Look in")));
                 let w = &mut app.find.within;
-                ui.checkbox(&mut w.text, tr!("Text fields"));
-                ui.checkbox(&mut w.labels, tr!("Frame labels"));
-                ui.checkbox(&mut w.layers, tr!("Layer names"));
-                ui.checkbox(&mut w.instances, tr!("Instance names"));
-                ui.checkbox(&mut w.scripts, tr!("Scripts"));
+                ui.check(&mut w.text, tr!("Text fields"));
+                ui.check(&mut w.labels, tr!("Frame labels"));
+                ui.check(&mut w.layers, tr!("Layer names"));
+                ui.check(&mut w.instances, tr!("Instance names"));
+                ui.check(&mut w.scripts, tr!("Scripts"));
             });
         }
         Kind::Color => {
             ui.horizontal_wrapped(|ui| {
-                ui.label(text(Type::Label, tr!("Look in")));
+                ui.caption(text(Type::Label, tr!("Look in")));
                 let w = &mut app.find.within;
-                ui.checkbox(&mut w.fills, tr!("Fills"));
-                ui.checkbox(&mut w.strokes, tr!("Strokes"));
-                ui.checkbox(&mut w.text_color, tr!("Text"));
+                ui.check(&mut w.fills, tr!("Fills"));
+                ui.check(&mut w.strokes, tr!("Strokes"));
+                ui.check(&mut w.text_color, tr!("Text"));
             });
         }
         _ => {}
@@ -432,16 +430,16 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
     let next = |k: &str| app.keymap.primary(k).map(crate::platform::shortcut_label).unwrap_or_default();
     let (next_key, prev_key) = (next("view.find_next"), next("view.find_prev"));
     ui.horizontal(|ui| {
-        if ui.add_enabled(any, egui::Button::new(tr!("Find Next"))).on_hover_text(a11y::with_key(tr!("Go to the next result"), Some(&next_key))).clicked() || (enter && any) {
+        if ui.add_enabled(any, crate::interface::Action::new(tr!("Find Next"))).on_hover_text(a11y::with_key(tr!("Go to the next result"), Some(&next_key))).clicked() || (enter && any) {
             step(app, true);
         }
-        if ui.add_enabled(any, egui::Button::new(tr!("Find Previous"))).on_hover_text(a11y::with_key(tr!("Go to the previous result"), Some(&prev_key))).clicked() {
+        if ui.add_enabled(any, crate::interface::Action::new(tr!("Find Previous"))).on_hover_text(a11y::with_key(tr!("Go to the previous result"), Some(&prev_key))).clicked() {
             step(app, false);
         }
-        if ui.add_enabled(any, egui::Button::new(tr!("Replace"))).on_hover_text(tr!("Replace the current result, then go to the next")).clicked() {
+        if ui.add_enabled(any, crate::interface::Action::new(tr!("Replace"))).on_hover_text(tr!("Replace the current result, then go to the next")).clicked() {
             replace_one(app);
         }
-        if ui.add_enabled(any, egui::Button::new(tr!("Replace All"))).on_hover_text(tr!("Replace every result, as one step you can undo")).clicked() {
+        if ui.add_enabled(any, crate::interface::Action::new(tr!("Replace All"))).on_hover_text(tr!("Replace every result, as one step you can undo")).clicked() {
             let p = app.find.params();
             app.request("find.replace", p);
         }
@@ -449,11 +447,11 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     // What was found.
     if let Some(e) = err {
-        ui.label(text(Type::Caption, e).color(T.error));
+        crate::interface::error_notice(ui, e, true);
         return;
     }
     if !app.find.ready() {
-        ui.label(text(Type::Caption, match app.find.kind {
+        ui.caption(text(Type::Caption, match app.find.kind {
             Kind::Text => tr!("Type what to find: results show as you type."),
             Kind::Font => tr!("Choose a font the document's text uses."),
             _ => tr!("Choose a Library item."),
@@ -467,7 +465,7 @@ fn panel(app: &mut App, ui: &mut egui::Ui) {
     } else {
         trn!("{n} result", "{n} results", list.len())
     };
-    ui.label(text(Type::Caption, summary));
+    ui.caption(text(Type::Caption, summary));
     results_list(app, ui, &list);
 }
 
@@ -536,6 +534,20 @@ mod tests {
     }
 
     #[test]
+    fn find_takes_typing_without_a_click() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        open(&mut app);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("ba".into())], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::Text("ll".into())], Modifiers::NONE);
+        assert_eq!(app.find.text, "ball", "typing reaches the field and keeps the previous edit");
+    }
+
+    #[test]
     fn find_next_and_previous_work_from_the_find_field() {
         let ctx = egui::Context::default();
         let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
@@ -551,6 +563,7 @@ mod tests {
             frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
         }
         assert!(ctx.text_edit_focused(), "the cursor is in the Find field");
+        assert!(app.find.in_field && !app.find.focus, "Find took the keyboard and spent the opening request");
         assert_eq!(app.find.current, None);
         // F3 goes to the first result, then the next; Shift+F3 goes back (#1094).
         key(&ctx, &mut app, Modifiers::NONE);

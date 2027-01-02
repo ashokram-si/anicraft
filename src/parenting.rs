@@ -6,6 +6,7 @@
 //! layer's context menu, parenting view open or not. Everything runs `layer.set_parent`, so the
 //! layer stays where it is on stage and the change is one undo step.
 
+use crate::interface::EditorUi as _;
 use crate::a11y;
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -121,13 +122,13 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId) {
     let tl = app.s.timeline().clone();
     let Some(me) = tl.layer(layer) else { return };
     if !me.can_follow() {
-        ui.add_enabled(false, egui::Button::new(tr!("This kind of layer can't follow a parent")));
+        ui.add_enabled(false, crate::interface::Action::new(tr!("This kind of layer can't follow a parent")));
         return;
     }
     if menus::check_item(ui, tr!("No Parent"), me.rig_parent.is_none(), true) && me.rig_parent.is_some() {
         app.run("layer.remove_parent", json!({"layer": layer.0}));
     }
-    ui.separator();
+    ui.rule();
     for cand in tl.layers.iter().filter(|l| l.id != layer && l.can_lead()) {
         let current = me.rig_parent == Some(cand.id);
         let ok = current || tl.rig_check(layer, cand.id).is_ok();

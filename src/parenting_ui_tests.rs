@@ -149,10 +149,46 @@ fn every_dot_is_a_named_button_and_its_menu_picks_the_parent_without_a_pointer()
     let hand = named(&nodes, "Parent of Hand: none").map(|n| n.0).expect("the dot");
     frame(&ctx, &mut app, vec![request(hand, Action::Click)]);
     let nodes = settle(&ctx, &mut app);
-    assert!(named(&nodes, "✔ No Parent").is_some(), "the menu is open, No Parent ticked");
+    let none = named(&nodes, "No Parent").expect("the parent menu is open");
+    assert_eq!(none.1.role(), Role::MenuItemCheckBox);
+    assert_eq!(none.1.toggled(), Some(egui::accesskit::Toggled::True), "No Parent ticked");
+    assert!(none.1.supports_action(Action::Click));
     let pick = named(&nodes, "Forearm").map(|n| n.0).expect("the forearm is offered");
     frame(&ctx, &mut app, vec![request(pick, Action::Click)]);
     let nodes = settle(&ctx, &mut app);
     assert_eq!(parent(&app, "Hand").as_deref(), Some("Forearm"));
     assert!(named(&nodes, "Parent of Hand: Forearm").is_some(), "the dot says what it follows");
+}
+
+/// The checked menu item names the current parent. Selecting a different parent moves the check mark.
+#[test]
+fn the_parent_menu_ticks_its_choice_as_a_checked_menu_item() {
+    let (mut app, ctx) = opened();
+    let nodes = settle(&ctx, &mut app);
+    let request = |id, action| Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: id, data: None });
+    let item = |nodes: &[(egui::accesskit::NodeId, Node)], label: &str| {
+        nodes.iter().find(|(_, n)| n.label() == Some(label) && n.role() == Role::MenuItemCheckBox).cloned()
+    };
+    let hand = named(&nodes, "Parent of Hand: none").map(|n| n.0).expect("the dot");
+    frame(&ctx, &mut app, vec![request(hand, Action::Click)]);
+    let nodes = settle(&ctx, &mut app);
+    let none = item(&nodes, "No Parent").expect("No Parent is a checked menu item named by its label");
+    assert_eq!(none.1.toggled(), Some(egui::accesskit::Toggled::True), "No Parent is ticked");
+    let forearm = item(&nodes, "Forearm").expect("the forearm is offered as a checked menu item");
+    assert_eq!(forearm.1.toggled(), Some(egui::accesskit::Toggled::False), "the forearm is not ticked");
+    let menu_roles = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio];
+    assert!(
+        nodes.iter().all(|(_, n)| !menu_roles.contains(&n.role()) || n.label().is_none_or(|l| !l.trim_start().starts_with('✔'))),
+        "no menu item's name announces the drawn tick"
+    );
+    frame(&ctx, &mut app, vec![request(forearm.0, Action::Click)]);
+    settle(&ctx, &mut app);
+    assert_eq!(parent(&app, "Hand").as_deref(), Some("Forearm"));
+    let nodes = settle(&ctx, &mut app);
+    let dot = named(&nodes, "Parent of Hand: Forearm").map(|n| n.0).expect("the dot says what it follows");
+    frame(&ctx, &mut app, vec![request(dot, Action::Click)]);
+    let nodes = settle(&ctx, &mut app);
+    let forearm = item(&nodes, "Forearm").expect("the menu is open again");
+    assert_eq!(forearm.1.toggled(), Some(egui::accesskit::Toggled::True), "the tick follows the choice");
+    assert_eq!(item(&nodes, "No Parent").map(|n| n.1.toggled()), Some(Some(egui::accesskit::Toggled::False)));
 }

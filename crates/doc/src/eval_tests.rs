@@ -845,10 +845,13 @@ fn raw_stroke_runs_with_different_colour_effects_keep_them_in_a_shape_tween() {
     let strokes: Vec<_> = list.items.iter().filter(|i| i.stroke.is_some()).collect();
     assert_eq!(list.items.len(), 2);
     assert_eq!(strokes.len(), 2);
-    // The run that the tween shrinks away (element 2) keeps its alpha; the first keeps none.
+    // The run that the tween shrinks away (element 2) keeps its alpha on the item: a lone
+    // merged piece needs no fade group, and grouping it would break its joins.
     let by = |e: u64| strokes.iter().find(|i| i.element == ElementId(e)).unwrap();
-    assert_eq!(by(2).color, ColorEffect::Alpha(0.5).transform(), "the later run lost its alpha");
+    assert_eq!(list.effective_alpha(by(2)), 0.5, "the later run lost its alpha");
+    assert_eq!(by(2).color, ColorEffect::Alpha(0.5).transform(), "the alpha is the item's");
     assert_eq!(by(1).color, ColorEffect::None.transform(), "the first run took the later run's colour");
+    assert_eq!(list.effective_alpha(by(1)), 1.0);
 }
 
 /// A plain black stroke 2 wide.
@@ -1276,4 +1279,138 @@ fn shapes_of_one_merged_drawing_join_the_one_before() {
     d.timeline_mut(0).layers.push(Arc::new(bottom));
     let joins: Vec<(u64, bool)> = evaluate(&d, 0).items.iter().map(|i| (i.element.0, i.joins)).collect();
     assert_eq!(joins, [(6, false), (7, true), (1, false), (2, true), (3, false), (4, false), (5, true)]);
+}
+
+#[test]
+fn a_symbol_instance_that_draws_nothing_still_ends_a_merged_run() {
+    // A raw fill, then an instance that emits no items (an empty symbol, as a hidden one is), then
+    // a raw shape: the shape must not join the fill across the instance. A visible instance between
+    // them (its items change the length) already breaks the run, and does here too.
+    let raw = |id| {
+        let mut e = shape_el(id, 0.0);
+        if let ElementKind::Shape(s) = &mut e.kind {
+            s.merge = true;
+        }
+        e
+    };
+    let instance = |id, sid| Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::default(), kind: ElementKind::Symbol { symbol: sid, loop_mode: Default::default(), first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None } };
+    // The library: an empty symbol (70) and one that draws a shape (73).
+    let mut drawn = Timeline::default();
+    let mut inner = Layer::new(LayerId(71), "inner");
+    push(&mut inner, 0, shape_el(72, 0.0));
+    drawn.layers.push(Arc::new(inner));
+    let library = [(70, Timeline::default()), (73, drawn)].map(|(id, timeline)| Arc::new(Symbol { id: SymbolId(id), name: String::new(), kind: SymbolKind::Graphic, linkage: None, scale_grid_kept: None, scale_grid: None, timeline }));
+    // Whether the raw shape after the instance (id 3) joins the raw fill before it (id 1).
+    let joins_across = |symbol: u64| {
+        let mut d = Document { library: library.to_vec(), ..Document::default() };
+        for e in [raw(1), instance(2, SymbolId(symbol)), raw(3)] {
+            push(layer0(&mut d), 0, e);
+        }
+        evaluate(&d, 0).items.iter().find(|i| i.element.0 == 3).is_some_and(|i| i.joins)
+    };
+    assert!(!joins_across(70), "a symbol instance that draws nothing ends the run");
+    assert!(!joins_across(73), "a symbol instance that draws something ends the run");
+}
+
+/// A filled, stroked shape at `alpha`, the artwork the fade-group tests draw.
+fn faded_object(id: u64, color: ColorEffect) -> Element {
+    let shape = Shape::filled(Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Solid(Rgba::BLACK)).with_stroke(Rgba::BLACK, 2.0);
+    Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::Shape(shape) }
+}
+
+/// A group of `members` under an alpha offset of `add` (and no multiplier).
+fn offset_group(id: u64, add: f32, members: Vec<Element>) -> Element {
+    let color = ColorEffect::Advanced(crate::ColorTransform { mul: [1.0; 4], add: [0.0, 0.0, 0.0, add] });
+    let members = members.into_iter().map(Arc::new).collect();
+    Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::group(LayerId(id), members) }
+}
+
+#[test]
+fn offsets_that_cancel_between_nested_groups_still_fade_the_shape_as_one() {
+    // The ancestors' offsets cancel to zero when composed, so the shape's own half alpha fades
+    // it as one group, as the page does too.
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, offset_group(1, 0.25, vec![offset_group(2, -0.25, vec![faded_object(3, ColorEffect::Alpha(0.5))])]));
+    let list = evaluate(&d, 0);
+    assert_eq!(list.groups.len(), 1, "{:?}", list.groups);
+    assert_eq!(list.items[0].group, Some(0));
+    assert!((list.groups[0].alpha - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_direct_child_offset_keeps_its_paints_apart() {
+    // The group's offset is cancelled by the shape's own, which is nonzero: no fade group.
+    let own = ColorEffect::Advanced(crate::ColorTransform { mul: [1.0, 1.0, 1.0, 0.5], add: [0.0, 0.0, 0.0, -0.25] });
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, offset_group(1, 0.25, vec![faded_object(2, own)]));
+    let list = evaluate(&d, 0);
+    assert!(list.groups.is_empty(), "{:?}", list.groups);
+    assert_eq!(list.items[0].group, None);
+}
+
+#[test]
+fn an_inherited_offset_keeps_the_composed_alpha_of_a_shape() {
+    // A 0.2 offset above a half-alpha shape: 0.7 on the item, and no fade group that would
+    // clamp the shape to full before fading it to 0.5.
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, offset_group(1, 0.2, vec![faded_object(2, ColorEffect::Alpha(0.5))]));
+    let list = evaluate(&d, 0);
+    assert!(list.groups.is_empty(), "{:?}", list.groups);
+    assert!((list.effective_alpha(&list.items[0]) - 0.7).abs() < 1e-4, "{}", list.effective_alpha(&list.items[0]));
+}
+
+#[test]
+fn a_faded_group_keeps_an_inherited_offset_on_each_member() {
+    // The offset above a half-alpha group is 0.2 on each member (0.5 + 0.2 = 0.7 on the
+    // shape's paints), not clamped to full before the group fades it to 0.5.
+    let mut d = Document::default();
+    let faded = Element {
+        id: ElementId(2),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::Alpha(0.5),
+        kind: ElementKind::group(LayerId(2), vec![Arc::new(faded_object(3, ColorEffect::None))]),
+    };
+    push(layer0(&mut d), 0, offset_group(1, 0.2, vec![faded]));
+    let list = evaluate(&d, 0);
+    assert!(list.groups.is_empty(), "{:?}", list.groups);
+    assert!(!list.items.is_empty());
+    for item in &list.items {
+        assert!((list.effective_alpha(item) - 0.7).abs() < 1e-4, "{}", list.effective_alpha(item));
+    }
+}
+
+/// A raw piece of a drawing: a filled shape merged with its neighbours, at `alpha`.
+fn raw_piece(id: u64, x: f32, alpha: f32) -> Element {
+    let mut shape = Shape::filled(Path::rect(x, 0.0, 10.0, 10.0), Paint::Solid(Rgba::BLACK));
+    shape.merge = true;
+    Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::Alpha(alpha), kind: ElementKind::Shape(shape) }
+}
+
+#[test]
+fn a_fade_run_does_not_continue_across_a_group() {
+    // Two raw pieces at half alpha, then a group holding two more at that alpha, then two after
+    // the group: a group's boundary ends the run, so each of the three pairs is a fade group of
+    // its own (a lone merged piece needs none: see `LayerCtx::next_fade` in eval.rs).
+    let mut d = Document::default();
+    let inner = vec![Arc::new(raw_piece(3, 20.0, 0.5)), Arc::new(raw_piece(4, 30.0, 0.5))];
+    let group = Element {
+        id: ElementId(2),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::None,
+        kind: ElementKind::group(LayerId(2), inner),
+    };
+    push(layer0(&mut d), 0, raw_piece(1, 0.0, 0.5));
+    push(layer0(&mut d), 0, raw_piece(5, 10.0, 0.5));
+    push(layer0(&mut d), 0, group);
+    push(layer0(&mut d), 0, raw_piece(6, 40.0, 0.5));
+    push(layer0(&mut d), 0, raw_piece(7, 50.0, 0.5));
+    let list = evaluate(&d, 0);
+    let groups: Vec<Option<u32>> = list.items.iter().map(|i| i.group).collect();
+    assert_eq!(groups.len(), 6, "{groups:?}");
+    assert!(groups.iter().all(Option::is_some), "{groups:?}");
+    assert!(groups[0] == groups[1] && groups[2] == groups[3] && groups[4] == groups[5], "{groups:?}");
+    assert!(groups[0] != groups[2] && groups[2] != groups[4] && groups[0] != groups[4], "{groups:?}");
+    assert_eq!(list.groups.len(), 3, "{:?}", list.groups);
 }
