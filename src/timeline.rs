@@ -1,5 +1,6 @@
 //! Timeline panel: transport, layer list and a virtualised frame grid.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::menus;
@@ -1110,7 +1111,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.tl_color_open = None;
             egui::Popup::open_id(ui.ctx(), menu_id);
         }
-        let shown = egui::Popup::menu(&chip_r).id(menu_id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| color_menu(app, ui, layer.id, layer.color));
+        let shown = egui::Popup::menu(&chip_r)
+            .id(menu_id)
+            .close_behavior(crate::interface::popup_close_behavior(ui.ctx(), egui::PopupCloseBehavior::CloseOnClickOutside))
+            .show(|ui| color_menu(app, ui, layer.id, layer.color));
         if let Some(r) = shown {
             ui.ctx().accesskit_node_builder(r.response.id, |node| {
                 node.set_role(egui::accesskit::Role::Menu);
@@ -1164,16 +1168,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 for id in ["layer.rename", "layer.toggle_visible", "layer.toggle_lock"] {
                     menus::cmd_item(app, ui, id);
                 }
-                if ui.button(tr!("Properties…")).clicked() {
+                if ui.action(tr!("Properties…")).clicked() {
                     crate::layer_props::open(app, Some(layer.id));
                     ui.close();
                 }
-                ui.separator();
-                if ui.button(tr!("Preview Through Camera")).clicked() {
+                ui.rule();
+                if ui.action(tr!("Preview Through Camera")).clicked() {
                     app.toggle_camera_preview();
                     ui.close();
                 }
-                if ui.button(tr!("Remove Camera")).clicked() {
+                if ui.action(tr!("Remove Camera")).clicked() {
                     app.request("camera.remove", json!({}));
                     ui.close();
                 }
@@ -1182,7 +1186,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["layer.rename", "layer.new", "layer.new_folder", "layer.delete", "modify.layers_to_symbol"] {
                 menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             for id in ["layer.toggle_visible", "layer.toggle_lock", "layer.toggle_outline"] {
                 menus::cmd_item(app, ui, id);
             }
@@ -1193,7 +1197,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.run("layer.set_onion", json!({"layer": layer.id.0}));
             }
             // Opacity (ADR 0111, #279): one click for the usual values; any other in Properties.
-            ui.menu_button(tr!("Opacity"), |ui| {
+            ui.submenu(tr!("Opacity"), |ui| {
                 let now = (layer.shown_opacity() * 100.0).round() as u32;
                 for o in [100u32, 75, 50, 25, 0] {
                     if menus::check_item(ui, &format!("{o} %"), now == o, true) {
@@ -1201,22 +1205,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             });
-            ui.menu_button(tr!("Layer Height"), |ui| {
+            ui.submenu(tr!("Layer Height"), |ui| {
                 for h in 1..=anicraft_engine::doc::MAX_LAYER_HEIGHT {
                     if menus::check_item(ui, &format!("{} %", u32::from(h) * 100), layer.height() == h, true) {
                         app.run("layer.set_height", json!({"layer": layer.id.0, "height": u32::from(h) * 100}));
                     }
                 }
             });
-            if ui.button(tr!("Properties…")).clicked() {
+            if ui.action(tr!("Properties…")).clicked() {
                 crate::layer_props::open(app, Some(layer.id));
                 ui.close();
             }
             // Layer parenting (ADR 0113): the layer follows the object on its parent layer.
             if layer.can_follow() {
-                ui.menu_button(tr!("Parent"), |ui| crate::parenting::menu(app, ui, layer.id));
+                ui.submenu(tr!("Parent"), |ui| crate::parenting::menu(app, ui, layer.id));
             }
-            ui.separator();
+            ui.rule();
             // Layer type, as check items: Mask (masks the layer below) and Masked.
             if menus::check_item(ui, tr!("Mask"), layer.kind == LayerKind::Mask, !is_folder) {
                 app.request("layer.toggle_mask", json!({"layer": layer.id.0}));
@@ -1239,7 +1243,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if layer.kind == LayerKind::Normal && !masked && !guided {
                 menus::cmd_item(app, ui, "layer.add_motion_guide");
             }
-            ui.separator();
+            ui.rule();
             for id in ["layer.move_up", "layer.move_down"] {
                 menus::cmd_item(app, ui, id);
             }
@@ -1678,11 +1682,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     menus::cmd_item(app, ui, "timeline.remove_tween");
                 }
             }
-            ui.separator();
+            ui.rule();
             for id in ["timeline.insert_frame", "timeline.remove_frame", "timeline.insert_keyframe", "timeline.insert_blank_keyframe", "timeline.clear_keyframe"] {
                 menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames"] {
                 menus::cmd_item(app, ui, id);
             }
@@ -1692,35 +1696,35 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
             // A sound on these frames: cut it at the playhead, or shape it (ADR 0039, 0140).
             if here.is_some_and(|k| k.sound.is_some()) {
-                ui.separator();
+                ui.rule();
                 menus::cmd_item(app, ui, "sound.split");
-                if ui.button(tr!("Edit Envelope…")).clicked() {
+                if ui.action(tr!("Edit Envelope…")).clicked() {
                     crate::envelope::open(app);
                     ui.close();
                 }
             }
             if motion {
-                ui.separator();
-                if ui.button(tr!("Motion Editor")).clicked() {
+                ui.rule();
+                if ui.action(tr!("Motion Editor")).clicked() {
                     app.show_panel(crate::dock::Panel::MotionEditor);
                     ui.close();
                 }
-                ui.separator();
+                ui.rule();
                 let (split, join) = motion_cuts(app);
-                if ui.add_enabled(split, egui::Button::new(tr!("Split Motion"))).clicked() {
+                if ui.add_enabled(split, crate::interface::Action::new(tr!("Split Motion"))).clicked() {
                     split_motion(app);
                     ui.close();
                 }
-                if ui.add_enabled(join.is_some(), egui::Button::new(tr!("Join Motion"))).clicked() {
+                if ui.add_enabled(join.is_some(), crate::interface::Action::new(tr!("Join Motion"))).clicked() {
                     join_motion(app, join);
                     ui.close();
                 }
                 return;
             }
             if tween.is_some() {
-                ui.separator();
+                ui.rule();
                 // Eases (ADR 0081): the window, and an ease carried from one tween to another.
-                if ui.button(tr!("Edit Ease…")).clicked() {
+                if ui.action(tr!("Edit Ease…")).clicked() {
                     crate::ease_editor::open_here(app);
                     ui.close();
                 }
@@ -2011,7 +2015,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn color_menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId, color: anicraft_engine::doc::Rgba) {
     use anicraft_engine::doc::Rgba;
     ui.set_min_width(200.0);
-    ui.label(text(Type::Caption, tr!("Layer colour")));
+    ui.caption(text(Type::Caption, tr!("Layer colour")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         ui.set_max_width(6.0 * 24.0);
@@ -2030,21 +2034,21 @@ fn color_menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId, color: anicraft_
             }
         }
     });
-    ui.separator();
+    ui.rule();
     // Any other colour: typed as hex, or picked in Layer Properties.
     ui.horizontal(|ui| {
         let id = ui.scope_id().with(("layer_hex", layer.0));
         let mut hex = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| color.to_hex());
-        let r = with_type(ui, Type::Data, |ui| ui.add(egui::TextEdit::singleline(&mut hex).desired_width(72.0).char_limit(9))).named(tr!("Layer colour as hex"));
+        let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Input::new(&mut hex).desired_width(72.0).char_limit(9))).named(tr!("Layer colour as hex"));
         if r.changed() {
             ui.data_mut(|d| d.insert_temp(id, hex.clone()));
         }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if crate::interface::entered(&r) {
             ui.data_mut(|d| d.remove::<String>(id));
             let typed = if hex.starts_with('#') { hex.trim().to_string() } else { format!("#{}", hex.trim()) };
             app.run("layer.set_color", json!({"layer": layer.0, "color": typed}));
         }
-        if ui.button(tr!("More…")).on_hover_text(tr!("Pick any colour in Layer Properties")).clicked() {
+        if ui.action(tr!("More…")).on_hover_text(tr!("Pick any colour in Layer Properties")).clicked() {
             crate::layer_props::open(app, Some(layer));
             ui.close();
         }
@@ -2073,7 +2077,7 @@ fn frame_view_button(app: &mut App, ui: &mut egui::Ui) {
                 app.tl_cell_w = w;
             }
         }
-        ui.separator();
+        ui.rule();
         if menus::check_item(ui, tr!("Short"), app.prefs.timeline_short_rows, true) {
             let mut p = app.prefs.clone();
             p.timeline_short_rows = !p.timeline_short_rows;
@@ -2265,14 +2269,6 @@ pub fn button_states(app: &App) -> Option<[&'static str; 4]> {
 }
 
 /// The timeline header, left to right: transport, readouts, frame and tween buttons.
-/// The frame rate as the header shows it: whole rates without decimals ("24 fps"), others
-/// with as many as they need ("29.97 fps", "12.5 fps").
-fn fps_label(fps: f32) -> String {
-    let s = format!("{fps:.2}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    format!("{s} fps")
-}
-
 /// Side padding of the header's frame and frame-rate fields (points).
 const FIELD_PAD: f32 = 3.0;
 
@@ -2303,7 +2299,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             // A playhead on an empty cell past the last frame (a click there, #567) is shown as
             // it is: clamping it into the range would count as an edit and pull the playhead back,
             // dropping the cell's selection.
-            ui.add(egui::DragValue::new(&mut go).range(1..=app.s.frame_count().max(1)).clamp_existing_to_range(false).speed(0.25))
+            ui.add(crate::interface::Number::new(&mut go).range(1..=app.s.frame_count().max(1)).speed(0.25).scope_text_style())
         })
         .inner
         .named(tr!("Current frame"))
@@ -2319,16 +2315,26 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
     let field = with_type(ui, Type::Data, |ui| {
         ui.spacing_mut().button_padding.x = FIELD_PAD;
         ui.spacing_mut().interact_size.x = 0.0;
-        ui.add(egui::DragValue::new(&mut rate).custom_formatter(|v, _| fps_label(v as f32)).custom_parser(parse_fps).speed(0.1).range(1.0..=120.0))
+        ui.add(
+            crate::interface::Number::new(&mut rate)
+                .suffix(" fps")
+                .max_decimals(2)
+                .least_decimals(0)
+                .parser(parse_fps)
+                .speed(0.1)
+                .range(1.0..=120.0)
+                .name(tr!("Frame rate")),
+        )
     })
-        .named(tr!("Frame rate"))
-        .on_hover_text(tr!("Frame rate: click to type frames per second, or drag"));
+    .on_hover_text(tr!("Frame rate: click to type frames per second, or drag"));
     ui.spacing_mut().item_spacing.x = gap;
-    if field.changed() && rate != fps {
-        crate::panels::live(app, tr_noop!("Frame rate"), "doc.set_stage", json!({"fps": rate}));
-    }
-    ui.label(text(Type::Data, format!("{:>6.2} s", f as f32 / fps.max(1.0))).color(T.text_dim)).on_hover_text(tr!("Time at the playhead"));
-    ui.separator();
+    crate::panels::transform_fields(app, &[&field], tr_noop!("Frame rate"), |app| {
+        if rate != fps {
+            app.run("doc.set_stage", json!({"fps": rate}));
+        }
+    });
+    ui.caption(text(Type::Data, format!("{:>6.2} s", f as f32 / fps.max(1.0))).color(T.text_dim)).on_hover_text(tr!("Time at the playhead"));
+    ui.rule();
     // Through `invoke`, so the buttons act on the frame selection like the keys do. Icons (the
     // timeline's own marks, each with a plus) keep the header narrow; the name and the key
     // stay in the tooltip and the accessible name (#240).
@@ -2349,15 +2355,15 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
     let in_tween = here.and_then(|k| k.tween.clone());
     let in_motion = here.is_some_and(|k| k.motion.is_some());
     if in_motion {
-        egui::ComboBox::from_id_salt("tl_kind").width(120.0).selected_text(tr!("Motion tween")).show_ui(ui, |ui| {
-            if ui.selectable_label(false, tr!("Motion Editor")).on_hover_text(tr!("Edit the property curves")).clicked() {
+        crate::interface::Picker::new("tl_kind").width(120.0).selected_text(tr!("Motion tween")).show_ui(ui, |ui| {
+            if ui.action(tr!("Motion Editor")).on_hover_text(tr!("Edit the property curves")).clicked() {
                 app.show_panel(crate::dock::Panel::MotionEditor);
             }
-            ui.separator();
-            if ui.selectable_label(false, tr!("Classic tween")).on_hover_text(tr!("Tween to the next keyframe instead")).clicked() {
+            ui.rule();
+            if ui.choice(false, tr!("Classic tween")).on_hover_text(tr!("Tween to the next keyframe instead")).clicked() {
                 app.run("timeline.create_tween", json!({}));
             }
-            if ui.selectable_label(false, tr!("Remove tween")).clicked() {
+            if ui.action(tr!("Remove tween")).clicked() {
                 app.invoke("timeline.remove_tween");
             }
         })
@@ -2375,18 +2381,18 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             }
             // The tween's kind: classic ⇄ shape (keeping the easing), or none.
             let shape = tw.kind == TweenKind::Shape;
-            egui::ComboBox::from_id_salt("tl_kind").width(104.0).selected_text(if shape { tr!("Shape tween") } else { tr!("Classic tween") }).show_ui(ui, |ui| {
-                if ui.selectable_label(!shape, tr!("Classic tween")).on_hover_text(tr!("Moves, scales, rotates and recolours")).clicked() && shape {
+            crate::interface::Picker::new("tl_kind").width(104.0).selected_text(if shape { tr!("Shape tween") } else { tr!("Classic tween") }).show_ui(ui, |ui| {
+                if ui.choice(!shape, tr!("Classic tween")).on_hover_text(tr!("Moves, scales, rotates and recolours")).clicked() && shape {
                     app.run("timeline.create_tween", json!({}));
                 }
-                if ui.selectable_label(shape, tr!("Shape tween")).on_hover_text(tr!("Also morphs one shape into another")).clicked() && !shape {
+                if ui.choice(shape, tr!("Shape tween")).on_hover_text(tr!("Also morphs one shape into another")).clicked() && !shape {
                     app.run("timeline.create_shape_tween", json!({}));
                 }
-                if ui.selectable_label(false, tr!("Motion tween")).on_hover_text(tr!("Animate each property on its own curve")).clicked() {
+                if ui.choice(false, tr!("Motion tween")).on_hover_text(tr!("Animate each property on its own curve")).clicked() {
                     app.invoke("timeline.create_motion_tween");
                 }
-                ui.separator();
-                if ui.selectable_label(false, tr!("Remove tween")).clicked() {
+                ui.rule();
+                if ui.action(tr!("Remove tween")).clicked() {
                     app.invoke("timeline.remove_tween");
                 }
             })
@@ -2396,19 +2402,19 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         None if in_motion => {}
         None => {
             // One menu for the three kinds keeps the header short.
-            egui::ComboBox::from_id_salt("tl_create").width(120.0).selected_text(tr!("Create tween")).show_ui(ui, |ui| {
+            crate::interface::Picker::new("tl_create").width(120.0).selected_text(tr!("Create tween")).show_ui(ui, |ui| {
                 for (label, tip, id) in [
                     (tr!("Motion tween"), tr!("Animate this span's object property by property (edit the curves in the Motion Editor)"), "timeline.create_motion_tween"),
                     (tr!("Classic tween"), tr!("Tween to the next keyframe"), "timeline.create_tween"),
                     (tr!("Shape tween"), tr!("Morph this keyframe's shapes into the next keyframe's"), "timeline.create_shape_tween"),
                 ] {
-                    if ui.selectable_label(false, label).on_hover_text(tip).clicked() {
+                    if ui.choice(false, label).on_hover_text(tip).clicked() {
                         app.invoke(id);
                     }
                 }
                 if app.frame_sel.is_some_and(|s| s.has_tweens(&app.s.timeline().layers)) {
-                    ui.separator();
-                    if ui.selectable_label(false, tr!("Remove tween")).clicked() {
+                    ui.rule();
+                    if ui.action(tr!("Remove tween")).clicked() {
                         app.invoke("timeline.remove_tween");
                     }
                 }
@@ -2663,11 +2669,35 @@ mod tests {
 
     #[test]
     fn frame_rates_read_without_needless_decimals() {
-        assert_eq!(fps_label(24.0), "24 fps");
-        assert_eq!(fps_label(30.0), "30 fps");
-        assert_eq!(fps_label(29.97), "29.97 fps");
-        assert_eq!(fps_label(12.5), "12.5 fps");
-        assert_eq!(fps_label(120.0), "120 fps");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::interface::install(&ctx);
+        crate::theme::apply(&ctx);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 60.0));
+        for (fps, expect) in [(24.0_f32, "24 fps"), (30.0, "30 fps"), (29.97, "29.97 fps"), (12.5, "12.5 fps"), (120.0, "120 fps")] {
+            let mut rate = fps;
+            let mut last = None;
+            for _ in 0..2 {
+                crate::interface::before_input(&ctx, 1.0);
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                    ui.add(
+                        crate::interface::Number::new(&mut rate)
+                            .suffix(" fps")
+                            .max_decimals(2)
+                            .least_decimals(0)
+                            .parser(parse_fps)
+                            .speed(0.1)
+                            .range(1.0..=120.0)
+                            .name(tr!("Frame rate")),
+                    );
+                });
+                out.textures_delta.clear();
+                last = out.platform_output.accesskit_update;
+            }
+            let tree = last.expect("accesskit tree");
+            let node = tree.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Frame rate")).expect("Frame rate node");
+            assert_eq!(node.value(), Some(expect), "fps {fps} formats without needless decimals");
+        }
     }
 
     #[test]
@@ -2961,6 +2991,52 @@ mod tests {
         assert_eq!(parse_fps("12,5"), Some(12.5));
         assert_eq!(parse_fps("fps"), None);
         assert_eq!(parse_fps("NaN"), None);
+    }
+
+    /// The current frame reads in the accent colour and the large data face, as it always has:
+    /// the field draws with the header scope's text style, not a plain field's.
+    #[test]
+    fn the_current_frame_reads_in_the_accent_data_face() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.clone()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(
+            &ctx,
+            anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()),
+            Some(std::path::PathBuf::from("unused.png")),
+        );
+        settle(&ctx, &mut app);
+        ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.expect("the accessibility tree");
+        let ppp = ctx.pixels_per_point();
+        let field: Vec<Rect> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("Current frame"))
+            .filter_map(|(_, n)| n.bounds())
+            .map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32) / ppp, pos2(b.x1 as f32, b.y1 as f32) / ppp))
+            .collect();
+        assert_eq!(field.len(), 1, "one current-frame field");
+        let shown = (app.s.frame + 1).to_string();
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+        let near: Vec<String> = all.iter().filter(|t| field[0].intersects(t.visual_bounding_rect())).map(|t| t.galley.job.text.clone()).collect();
+        let inside: Vec<_> =
+            all.iter().filter(|t| field[0].expand(1.0).contains_rect(t.visual_bounding_rect()) && t.galley.job.text.trim() == shown).collect();
+        assert_eq!(inside.len(), 1, "the frame number is painted once inside its field: {near:?}");
+        let format = &inside[0].galley.job.sections[0].format;
+        let colour =
+            inside[0].override_text_color.unwrap_or(if format.color == Color32::PLACEHOLDER { inside[0].fallback_color } else { format.color });
+        assert_eq!(colour, T.accent_text, "the accent text colour");
+        assert_eq!(format.font_id, font(Type::DataLarge), "the large data face");
     }
 
     /// #344: a keyframe moves the way it does in Animate: click it, then drag it. The hand
@@ -3470,5 +3546,182 @@ mod tests {
         assert_eq!(app.s.frame, 3);
         click(&ctx, &mut app, pos2(x(12), y), Modifiers::NONE);
         assert_eq!(app.s.frame, 7);
+    }
+
+    /// The timeline's tween pickers expose tween kinds as `ListBoxOption`s and commands
+    /// ("Motion Editor" and "Remove tween") as menu actions aligned with the choices' left edge.
+    #[test]
+    fn tween_pickers_expose_commands_as_actions_not_options() {
+        use egui::accesskit::{Action as A, ActionRequest, Role, TreeId};
+        let collect_texts = |shapes: Vec<egui::epaint::ClippedShape>| {
+            let mut stack: Vec<egui::Shape> = shapes.into_iter().map(|s| s.shape).collect();
+            let mut out = Vec::new();
+            while let Some(shape) = stack.pop() {
+                match shape {
+                    egui::Shape::Vec(inner) => stack.extend(inner),
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.pos)),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let open_tween_picker = |setup: fn(&mut App)| {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()), Some(std::path::PathBuf::from("unused.png")));
+            setup(&mut app);
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0));
+            let pass = |app: &mut App, events: Vec<egui::Event>| {
+                crate::interface::before_input(&ctx, 1.0);
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.horizontal(|ui| header_tools(app, ui, 800.0));
+                });
+                out.textures_delta.clear();
+                let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+                (nodes, collect_texts(out.shapes))
+            };
+            let mut nodes = Vec::new();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                (nodes, texts) = pass(&mut app, vec![]);
+            }
+            let (combo_id, _) = nodes.iter().find(|(_, n)| n.role() == Role::ComboBox && n.label() == Some("Tween")).expect("Tween ComboBox");
+            let click = egui::Event::AccessKitActionRequest(ActionRequest { action: A::Click, target_tree: TreeId::ROOT, target_node: *combo_id, data: None });
+            let _ = pass(&mut app, vec![click]);
+            for _ in 0..3 {
+                (nodes, texts) = pass(&mut app, vec![]);
+            }
+            (nodes, texts)
+        };
+        let find = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str| {
+            nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(label)).cloned().unwrap_or_else(|| panic!("missing {label:?}"))
+        };
+        let caption_x = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], texts: &[(String, Pos2)], label: &str| {
+            let b = find(nodes, label).bounds().unwrap_or_else(|| panic!("missing bounds for {label:?}"));
+            let rect = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
+            texts
+                .iter()
+                .find(|(text, pos)| text == label && rect.expand(2.0).contains(*pos))
+                .map(|(_, pos)| pos.x)
+                .unwrap_or_else(|| panic!("missing painted text {label:?} inside {rect:?} (painted: {texts:?})"))
+        };
+
+        // 1. Classic tween picker: kinds are options, "Remove tween" is an aligned action.
+        let (classic, classic_texts) = open_tween_picker(|app| {
+            app.run("layer.select", json!({"index": 0}));
+            app.s.set_frame(0);
+        });
+        let ct = find(&classic, "Classic tween");
+        assert_eq!((ct.role(), ct.is_selected(), ct.toggled()), (Role::ListBoxOption, Some(true), None));
+        let remove = find(&classic, "Remove tween");
+        assert_eq!((remove.role(), remove.is_selected(), remove.toggled()), (Role::MenuItem, None, None));
+        let classic_choice_x = caption_x(&classic, &classic_texts, "Classic tween");
+        let classic_remove_x = caption_x(&classic, &classic_texts, "Remove tween");
+        assert!((classic_remove_x - classic_choice_x).abs() < 0.5, "Remove tween ({classic_remove_x}) should align with Classic tween ({classic_choice_x})");
+
+        // 2. Motion tween picker: "Motion Editor" and "Remove tween" are aligned actions.
+        let (motion, motion_texts) = open_tween_picker(|app| {
+            app.open_panel(Some("motion"));
+        });
+        let ct = find(&motion, "Classic tween");
+        assert_eq!((ct.role(), ct.is_selected(), ct.toggled()), (Role::ListBoxOption, Some(false), None));
+        let motion_choice_x = caption_x(&motion, &motion_texts, "Classic tween");
+        for cmd in ["Motion Editor", "Remove tween"] {
+            let n = find(&motion, cmd);
+            assert_eq!((n.role(), n.is_selected(), n.toggled()), (Role::MenuItem, None, None), "{cmd} should be an action");
+            let x = caption_x(&motion, &motion_texts, cmd);
+            assert!((x - motion_choice_x).abs() < 0.5, "{cmd} ({x}) should align with Classic tween ({motion_choice_x})");
+        }
+
+        // 3. Create tween picker with a tween inside the frame selection: "Remove tween" is an aligned action.
+        let (create, create_texts) = open_tween_picker(|app| {
+            app.run("layer.select", json!({"index": 0}));
+            let layer = app.s.layer;
+            let end = app.s.doc.frame_count();
+            app.s.set_frame(end);
+            app.frame_sel = Some(FrameSel { anchor: (layer, 0), head: (layer, end) });
+        });
+        let remove = find(&create, "Remove tween");
+        assert_eq!((remove.role(), remove.is_selected(), remove.toggled()), (Role::MenuItem, None, None));
+        let create_choice_x = caption_x(&create, &create_texts, "Classic tween");
+        let create_remove_x = caption_x(&create, &create_texts, "Remove tween");
+        assert!((create_remove_x - create_choice_x).abs() < 0.5, "Remove tween ({create_remove_x}) should align with Classic tween ({create_choice_x})");
+    }
+
+    #[test]
+    fn layer_colour_popup_stays_open_when_clicking_hex_context_menu() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()), Some("unused.png".into()));
+        let layer = app.s.layer;
+        let menu_id = egui::Id::unique(("layer_colour", layer.0));
+        settle(&ctx, &mut app);
+        app.tl_color_open = Some(layer);
+        settle(&ctx, &mut app);
+        assert!(egui::Popup::is_id_open(&ctx, menu_id), "layer colour popup opened");
+
+        let find_center = |app: &mut App, label: &str| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let b = out
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| !n.is_hidden() && n.label() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("missing {label:?}"));
+            pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+        let hex_pt = find_center(&mut app, "Layer colour as hex");
+        click(&ctx, &mut app, hex_pt, Modifiers::NONE);
+        // Right-click the hex field to open Craft's EditMenu overlay.
+        frame(&ctx, &mut app, vec![Event::PointerMoved(hex_pt), Event::PointerButton { pos: hex_pt, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerButton { pos: hex_pt, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        assert!(crate::interface::overlay_open(&ctx), "hex EditMenu overlay opened");
+        assert!(egui::Popup::is_id_open(&ctx, menu_id), "layer colour popup stayed open");
+
+        // Clicking an item in the EditMenu keeps the layer colour popup open.
+        let select_all_pt = find_center(&mut app, "Select All");
+        click(&ctx, &mut app, select_all_pt, Modifiers::NONE);
+        assert!(!crate::interface::overlay_open(&ctx), "clicking Select All closed EditMenu");
+        assert!(egui::Popup::is_id_open(&ctx, menu_id), "clicking hex menu item kept layer colour popup open");
+    }
+
+    #[test]
+    fn escape_during_timeline_frame_rate_drag_reverts_fps_and_undo_step() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()), Some("unused.png".into()));
+        settle(&ctx, &mut app);
+        let before_fps = app.s.doc.stage.fps;
+        let undo_before = app.s.history().undo_len();
+        let at = control_at(&ctx, &mut app, "Frame rate");
+        let end = at + vec2(80.0, 0.0);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at), press(at, true)], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at + vec2(40.0, 0.0))], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], Modifiers::NONE);
+        assert_ne!(app.s.doc.stage.fps, before_fps, "dragging Frame rate updated fps live");
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ],
+            Modifiers::NONE,
+        );
+        frame(&ctx, &mut app, vec![press(end, false)], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        assert_eq!(app.s.doc.stage.fps, before_fps, "Escape reverted Frame rate");
+        assert_eq!(app.s.history().undo_len(), undo_before, "Escape left no undo step");
+        assert!(!app.s.in_gesture());
     }
 }

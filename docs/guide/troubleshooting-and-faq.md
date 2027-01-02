@@ -70,6 +70,38 @@ Stage › Window graphics**. The log (`anicraft.log`, in the `Logs` folder of th
 [settings folder](#where-settings-live)) says what the driver reported; please attach it to a
 bug report.
 
+## The whole computer froze while AniCraft was open
+
+On a Mac with an AMD Radeon graphics card, the window's default graphics way (Metal) with the
+stage on the graphics card has been reported to freeze the whole computer: video in other apps
+stops on its current picture, other apps stop responding, and there is no crash report. A
+freeze like that ends the AniCraft session without a normal close, so AniCraft leaves a marker
+for the next start:
+
+* **The marker** is a small file in the `Logs` folder, held while AniCraft runs on a Metal window
+  with the stage on the graphics card. A normal close removes it. If the computer froze, or
+  AniCraft was force-quit or the power went off, it is still there at the next start.
+* **The next starts are safe.** AniCraft opens its window with **OpenGL** first and draws the
+  stage on the **CPU**, for the next three starts (this one included). The status bar says the
+  stage is on the CPU. Your choice in **Preferences › Stage** is not changed, so after those
+  starts the graphics card gets its chance again. If the freeze comes back, the same happens
+  again.
+* **The start-up log** (`anicraft.log`) says why: a line begins *a session on … did not end
+  cleanly*.
+
+To choose otherwise:
+
+* `ANICRAFT_STAGE_RENDERER=gpu` draws the stage on the graphics card in those starts too.
+* `--renderer` (or `ANICRAFT_RENDERER`) asks for a window way, which is tried first as usual.
+  It does not change the stage: that stays on the CPU in those starts unless
+  `ANICRAFT_STAGE_RENDERER=gpu` is set.
+* **CPU (reference)** in **Preferences › Stage** keeps the stage on the CPU for good.
+
+This is a safeguard, not a fix. It has not been confirmed on the affected Mac. It is only
+armed while the stage is on the graphics card, so a freeze with the stage on the CPU is not
+covered. If your computer freezes again, please attach `anicraft.log` and say which graphics
+card and macOS version you have to a bug report.
+
 ## Fonts look different or are missing
 
 * **The interface font.** AniCraft's builds normally include the Inter and JetBrains Mono

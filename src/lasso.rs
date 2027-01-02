@@ -8,6 +8,7 @@
 //! The two Fill modes (#930) take the same loops but fill what they enclose, with
 //! `paint.lasso_fill`, in the Brush's paint mode; they select nothing.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::{App, Drag, Tool};
 use crate::icons::Icon;
@@ -147,17 +148,16 @@ pub fn props(app: &mut App, ui: &mut egui::Ui) {
     });
     if app.lasso_mode == Mode::Wand {
         crate::panels::row(ui, tr!("Threshold"), |ui| {
-            ui.add(egui::DragValue::new(&mut app.wand.threshold).range(0..=MAX_THRESHOLD).speed(0.25))
-                .named(tr!("Threshold"))
+            ui.add(crate::interface::Number::new(&mut app.wand.threshold).range(0..=MAX_THRESHOLD).speed(0.25).name(tr!("Threshold")))
                 .on_hover_text(tr!("How far a pixel's colour may be from the clicked pixel's and still be selected with it: 0 takes only the same colour, 200 nearly any."));
         });
         crate::panels::row_prose(ui, tr!("Smoothing"), |ui| {
-            egui::ComboBox::from_id_salt("wand_smoothing")
+            crate::interface::Picker::new("wand_smoothing")
                 .width(crate::theme::fit(ui, 120.0))
                 .selected_text(crate::i18n::t(smoothing_label(app.wand.smoothing)))
                 .show_ui(ui, |ui| {
                     for s in Smoothing::ALL {
-                        ui.selectable_value(&mut app.wand.smoothing, s, crate::i18n::t(smoothing_label(s)));
+                        ui.choose(&mut app.wand.smoothing, s, crate::i18n::t(smoothing_label(s)));
                     }
                 })
                 .response
@@ -165,7 +165,7 @@ pub fn props(app: &mut App, ui: &mut egui::Ui) {
                 .on_hover_text(tr!("How closely the selection's edge follows the pixels: Pixels follows every one, Smooth evens out stair steps."));
         });
     }
-    ui.label(crate::theme::text(crate::theme::Type::Caption, crate::i18n::t(app.lasso_mode.hint())));
+    ui.caption(crate::theme::text(crate::theme::Type::Caption, crate::i18n::t(app.lasso_mode.hint())));
 }
 
 /// Says what a lasso or wand selection could not do as asked (rule 15: never a quiet fallback).

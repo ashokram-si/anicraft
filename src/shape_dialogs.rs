@@ -4,11 +4,15 @@
 //! `modify.smooth` or `modify.straighten`, one undo step. What was entered last is offered again (view state), so a run of shapes gets the same
 //! settings.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{Named, SliderLook, slider_parts};
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DIALOG, Type, form_row, text, with_type};
 use anicraft_engine::cmds_shape::{DEFAULT_STEPS, DEFAULT_STRENGTH, MAX_DISTANCE};
 use anicraft_engine::geom::outline::MAX_SOFTEN_STEPS;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Gap, Props as _, ShowContainer as _};
+use craft::ui::layout_components::Stack;
 use egui::Key;
 use serde_json::json;
 
@@ -173,12 +177,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     (&mut a.above_on, &mut a.above, tr!("Smooth angle above"), tr!("Smooth angle above, degrees"), tr!("Smooths the corners at least this open, such as the small bumps along a hand-drawn line.")),
                 ] {
                     form_row(ui, FORM_LABEL_DIALOG, "", |ui| {
-                        let box_r = ui.checkbox(on, label).on_hover_text(tip);
+                        let box_r = ui.check(on, label).on_hover_text(tip);
                         if d.focus {
                             box_r.request_focus();
                             d.focus = false;
                         }
-                        let r = ui.add_enabled_ui(*on, |ui| with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(0).suffix("°"))).named(name)).inner;
+                        let r = ui.add_enabled_ui(*on, |ui| with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(angle).live().range(0.0..=180.0).speed(0.5).max_decimals(0).suffix("°"))).named(name)).inner;
                         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             submit = true;
                         }
@@ -197,7 +201,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     submit = true;
                 }
             });
-            ui.label(text(
+            ui.caption(text(
                 Type::Caption,
                 match (d.kind, can_run) {
                     (Kind::Smooth, false) => tr!("Turn on at least one range of angles to smooth."),
@@ -222,10 +226,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 }
             });
             form_row(ui, FORM_LABEL_DIALOG, "", |ui| {
-                ui.checkbox(&mut d.optimize.repeat, tr!("Multiple passes"))
+                ui.check(&mut d.optimize.repeat, tr!("Multiple passes"))
                     .on_hover_text(tr!("Keep simplifying until the point count stops dropping"));
             });
-            ui.label(text(Type::Caption, tr!("Removes extra points from selected lines and fill outlines while keeping their shape.")));
+            ui.caption(text(Type::Caption, tr!("Removes extra points from selected lines and fill outlines while keeping their shape.")));
         } else {
             form_row(ui, FORM_LABEL_DIALOG, tr!("Distance"), |ui| {
                 let tip = match d.kind {
@@ -233,7 +237,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     Kind::Soften => tr!("How wide the soft edge is, in stage pixels"),
                     Kind::Optimize | Kind::Smooth | Kind::Straighten => "",
                 };
-                let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.values.distance).range(0.05..=MAX_DISTANCE).suffix(" px").speed(0.25).max_decimals(2))).named(tr!("Distance")).on_hover_text(tip);
+                let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.values.distance).live().range(0.05..=MAX_DISTANCE).suffix(" px").speed(0.25).max_decimals(2))).named(tr!("Distance")).on_hover_text(tip);
                 if d.focus {
                     r.request_focus();
                     d.focus = false;
@@ -244,7 +248,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             });
             if d.kind == Kind::Soften {
                 form_row(ui, FORM_LABEL_DIALOG, tr!("Steps"), |ui| {
-                    let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.values.steps).range(1..=MAX_SOFTEN_STEPS).speed(0.1)))
+                    let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.values.steps).live().range(1..=MAX_SOFTEN_STEPS).speed(0.1)))
                         .named(tr!("Number of steps"))
                         .on_hover_text(tr!("How many bands the soft edge is made of: more are smoother, and more shapes to draw"));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -253,26 +257,29 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 });
             }
             form_row(ui, FORM_LABEL_DIALOG, tr!("Direction"), |ui| {
-                ui.vertical(|ui| {
-                    let (out, inward) = match d.kind {
-                        Kind::Expand => (tr!("The fill grows by the distance; its corners round"), tr!("The fill shrinks by the distance; its corners stay sharp")),
-                        Kind::Soften => (tr!("The soft edge is added round the fill"), tr!("The soft edge is taken from the fill, which keeps its size")),
-                        Kind::Optimize | Kind::Smooth | Kind::Straighten => ("", ""),
-                    };
-                    ui.radio_value(&mut d.values.inset, false, tr!("Expand")).on_hover_text(out);
-                    ui.radio_value(&mut d.values.inset, true, tr!("Inset")).on_hover_text(inward);
+                let (out, inward) = match d.kind {
+                    Kind::Expand => (tr!("The fill grows by the distance; its corners round"), tr!("The fill shrinks by the distance; its corners stay sharp")),
+                    Kind::Soften => (tr!("The soft edge is added round the fill"), tr!("The soft edge is taken from the fill, which keeps its size")),
+                    Kind::Optimize | Kind::Smooth | Kind::Straighten => ("", ""),
+                };
+                RadioGroup::new(tr!("Direction"), Bind::bound(&mut d.values.inset)).show(ui, |ui, _| {
+                    // Use a 28 pt row and a 6 pt gap between options.
+                    Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                        crate::interface::radio(ui, Radio::new(false).label(tr!("Expand"))).on_hover_text(out);
+                        crate::interface::radio(ui, Radio::new(true).label(tr!("Inset"))).on_hover_text(inward);
+                    });
                 });
             });
             if d.kind == Kind::Soften {
-                ui.label(text(Type::Caption, tr!("Each step is a band of the fill's colour, fainter the farther out. Works best on a fill without an outline.")));
+                ui.caption(text(Type::Caption, tr!("Each step is a band of the fill's colour, fainter the farther out. Works best on a fill without an outline.")));
             }
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(can_run, egui::Button::new(tr!("OK"))).clicked() {
+            if ui.add_enabled(can_run, crate::interface::Action::new(tr!("OK"))).clicked() {
                 submit = true;
             }
-            if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if ui.action(tr!("Cancel")).clicked() || (!crate::interface::any_popup_open(ctx) && ui.input(|i| i.key_pressed(Key::Escape))) {
                 cancel = true;
             }
         });

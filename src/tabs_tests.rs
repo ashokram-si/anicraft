@@ -402,6 +402,21 @@ fn a_clean_quit_closes_once_without_a_save_question() {
     assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
 }
 
+/// #1166: a window close of saved work is accepted without a question, and recorded as accepted:
+/// the session's clean end must not depend on `run_native` returning (macOS does not return).
+#[test]
+fn a_native_close_of_saved_work_is_accepted_and_recorded() {
+    let (ctx, mut app) = app();
+    app.s.mark_saved();
+    settle(&ctx, &mut app);
+    app.shot = None;
+    let mut pass = input(Modifiers::NONE, vec![]);
+    pass.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    let out = frame(&ctx, &mut app, pass);
+    assert!(app.allow_close && !app.tabs.asking(), "nothing holds the close back");
+    assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+}
+
 #[test]
 fn quit_discard_covers_only_the_document_versions_in_the_question() {
     for other_tab in [false, true] {
@@ -667,6 +682,55 @@ fn autosave_and_recovery_cover_every_open_document() {
     // A clean end removes this session's copies.
     app.allow_close = true;
     finish_all(&mut app, true);
+    crate::platform::set_recovery_dir_for_tests(None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy that fails for a document put aside is reported by name (the tab stays where it is)
+/// and written again while that tab is still inactive, once the interval has run out.
+#[test]
+fn a_failed_copy_of_a_document_put_aside_is_reported_and_retried_while_inactive() {
+    use anicraft_engine::recovery;
+    let dir = std::env::temp_dir().join(format!("anicraft-tabs-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::platform::set_recovery_dir_for_tests(Some(dir.clone()));
+    {
+        let (ctx, mut app) = app();
+        app.prefs.autosave_secs = 1;
+        three(&mut app);
+        let from = app.tabs.active;
+        let parked_id = app.recovery.doc.id().expect("the shown document has a copy");
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+        // A directory where the copy goes: the rename of the written copy onto it fails, so the
+        // copy of the document about to be put aside fails.
+        let target = recovery::document_path(&dir, &parked_id);
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(activate(&mut app, 0), "putting the document aside");
+        let parked = infos(&app)[from].name.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app.status.as_ref().is_some_and(|s| s.error && s.text.contains(&parked)) {
+            assert!(std::time::Instant::now() < deadline, "the failed copy of {parked} was never reported");
+            settle(&ctx, &mut app);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.tabs.active, 0, "the failure does not switch tabs");
+        // Earlier copies may have succeeded: a retry is a copy made after the failure.
+        let at_failure = app.tabs.slots[from].parked.as_ref().and_then(|p| p.saver.last_copy_at);
+        // Unblock it: the interval runs out with the tab still inactive, and the copy is written.
+        std::fs::remove_dir(&target).unwrap();
+        let retried = |app: &App| app.tabs.slots[from].parked.as_ref().is_some_and(|p| p.saver.last_copy_at != at_failure);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !retried(&app) {
+            assert!(std::time::Instant::now() < deadline, "the parked copy was never written again");
+            settle(&ctx, &mut app);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.tabs.active, 0);
+        assert!(target.is_file(), "the retry wrote the copy over the place that blocked it");
+        app.allow_close = true;
+        finish_all(&mut app, true);
+    }
     crate::platform::set_recovery_dir_for_tests(None);
     let _ = std::fs::remove_dir_all(&dir);
 }

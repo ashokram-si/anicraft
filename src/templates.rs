@@ -4,6 +4,7 @@
 //! (`file.new_from_template`, `file.save_as_template`, `file.delete_template`); the user's
 //! templates live in the settings folder (`platform::templates_dir`).
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -136,11 +137,11 @@ fn tile(ui: &mut egui::Ui, tex: Option<egui::TextureHandle>, name: &str, note: &
         }
         p.rect_stroke(r, T.rc(), Stroke::new(if hot { 1.5 } else { 1.0 }, if hot { T.accent } else { T.border }), StrokeKind::Inside);
         a11y::focus_ring(ui, &resp);
-        ui.add(egui::Label::new(text(Type::Body, name)).truncate());
+        crate::interface::caption(ui, (text(Type::Body, name)).into(), egui::TextWrapMode::Truncate);
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(text(Type::Caption, note).color(T.text_dim)).truncate());
+            crate::interface::caption(ui, (text(Type::Caption, note).color(T.text_dim)).into(), egui::TextWrapMode::Truncate);
             if let Some(size) = size {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(text(Type::DataSmall, size).color(T.text_dim)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.caption(text(Type::DataSmall, size).color(T.text_dim)));
             }
         });
         resp.on_hover_text(tip)
@@ -151,7 +152,7 @@ fn tile(ui: &mut egui::Ui, tex: Option<egui::TextureHandle>, name: &str, note: &
 /// The Templates row of the start screen. Returns the heading's rect (File › New from Template
 /// scrolls to it).
 pub fn section(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) -> Rect {
-    let head = ui.label(text(Type::Heading, tr!("Templates"))).rect;
+    let head = ui.caption(text(Type::Heading, tr!("Templates"))).rect;
     ui.add_space(6.0);
     let mut act: Option<(&'static str, serde_json::Value)> = None;
     ui.horizontal_wrapped(|ui| {
@@ -167,12 +168,12 @@ pub fn section(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) -> Rect {
         }
     });
     ui.add_space(12.0);
-    ui.label(text(Type::Label, tr!("My templates")));
+    ui.caption(text(Type::Label, tr!("My templates")));
     ui.add_space(4.0);
     let user = app.templates.user.clone();
     if user.is_empty() {
         let hint = if folder(app).is_some() { tr!("File › Save as Template keeps the open document here, with a picture, to start from again.") } else { tr!("Your own templates are kept in a folder on your computer: save them in the desktop app.") };
-        ui.label(text(Type::Caption, hint));
+        ui.caption(text(Type::Caption, hint));
     } else {
         let folder = folder(app);
         ui.horizontal_wrapped(|ui| {
@@ -184,7 +185,7 @@ pub fn section(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) -> Rect {
                         act = Some(("file.new_from_template", json!({"path": t.path.display().to_string()})));
                     }
                     if let Some(f) = &folder
-                        && ui.small_button(tr!("Delete")).named(&tr!("Delete template {name}", name = t.name)).on_hover_text(tr!("Delete this template and its picture (asks first)")).clicked()
+                        && ui.compact_action(tr!("Delete")).named(&tr!("Delete template {name}", name = t.name)).on_hover_text(tr!("Delete this template and its picture (asks first)")).clicked()
                     {
                         act = Some(("file.delete_template", json!({"folder": f.display().to_string(), "category": t.category, "name": t.name})));
                     }
@@ -240,59 +241,70 @@ pub fn save_window(app: &mut App, ctx: &egui::Context) {
         d.picture = Some(picture_png(doc).and_then(|png| texture(ctx, "save-preview", &png)));
     }
     let (mut submit, mut cancel) = (false, false);
-    crate::windows::new(ctx, tr!("Save as Template")).id(egui::Id::unique("save_template")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
-        ui.set_min_width(420.0);
-        if let Some(Some(tex)) = &d.picture {
-            let s = tex.size_vec2();
-            let fit = (240.0 / s.x.max(1.0)).min(135.0 / s.y.max(1.0));
-            ui.vertical_centered(|ui| {
-                let r = ui.add(egui::Image::new((tex.id(), s * fit))).rect;
-                ui.painter().rect_stroke(r, crate::theme::SQUARE, Stroke::new(1.0, T.border), StrokeKind::Outside);
-            });
-            ui.add_space(6.0);
-        }
-        form_row(ui, FORM_LABEL_DOCK, tr!("Name"), |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY)).named(tr!("Template name"));
-            if d.focus {
-                r.request_focus();
-                d.focus = false;
+    crate::windows::new(ctx, tr!("Save as Template"))
+        .id(egui::Id::unique("save_template"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, -60.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(420.0);
+            if let Some(Some(tex)) = &d.picture {
+                let s = tex.size_vec2();
+                let fit = (240.0 / s.x.max(1.0)).min(135.0 / s.y.max(1.0));
+                ui.vertical_centered(|ui| {
+                    let r = ui.add(egui::Image::new((tex.id(), s * fit))).rect;
+                    ui.painter().rect_stroke(r, crate::theme::SQUARE, Stroke::new(1.0, T.border), StrokeKind::Outside);
+                });
+                ui.add_space(6.0);
             }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-        });
-        form_row(ui, FORM_LABEL_DOCK, tr!("Category"), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut d.category).desired_width(f32::INFINITY)).named(tr!("Template category"));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(FORM_LABEL_DOCK);
-            for c in &cats {
-                if ui.selectable_label(d.category.trim().eq_ignore_ascii_case(c), c.as_str()).on_hover_text(tr!("Save it in this category")).clicked() {
-                    d.category = c.clone();
+            form_row(ui, FORM_LABEL_DOCK, tr!("Name"), |ui| {
+                let r = ui.add(crate::interface::Input::new(&mut d.name).desired_width(f32::INFINITY).name(tr!("Template name")).focus_once(d.focus));
+                d.focus &= !crate::interface::holds_focus(&r);
+                if crate::interface::entered(&r) {
+                    submit = true;
                 }
-            }
+            });
+            form_row(ui, FORM_LABEL_DOCK, tr!("Category"), |ui| {
+                ui.add(crate::interface::Input::new(&mut d.category).desired_width(f32::INFINITY).name(tr!("Template category")));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(FORM_LABEL_DOCK);
+                for c in &cats {
+                    if ui.choice(d.category.trim().eq_ignore_ascii_case(c), c.as_str()).on_hover_text(tr!("Save it in this category")).clicked() {
+                        d.category = c.clone();
+                    }
+                }
+            });
+            // Where it goes, and what it replaces.
+            let target = cmds_template::template_path(&folder, d.category.trim(), d.name.trim());
+            match &target {
+                Ok(p) if p.is_file() => ui.caption(
+                    text(
+                        Type::Caption,
+                        tr!("A template called “{name}” is in this category already: saving asks to replace it.", name = d.name.trim()),
+                    )
+                    .color(T.accent_text),
+                ),
+                Ok(p) => ui.selectable_caption(Type::Path, p.display().to_string(), crate::interface::TextTone::Muted),
+                Err(e) => ui.selectable_caption(Type::Caption, crate::i18n::t_dyn(&e.to_string()), crate::interface::TextTone::Error),
+            };
+            ui.caption(text(Type::Caption, tr!("The template keeps the document as it is now. The open document doesn't change.")));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(target.is_ok(), crate::interface::Action::new(tr!("Save Template"))).clicked() {
+                    submit = true;
+                }
+                if ui.action(tr!("Cancel")).clicked() || (!crate::interface::any_popup_open(ctx) && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                    cancel = true;
+                }
+            });
         });
-        // Where it goes, and what it replaces.
-        let target = cmds_template::template_path(&folder, d.category.trim(), d.name.trim());
-        match &target {
-            Ok(p) if p.is_file() => ui.label(text(Type::Caption, tr!("A template called “{name}” is in this category already: saving asks to replace it.", name = d.name.trim())).color(T.accent_text)),
-            Ok(p) => ui.label(text(Type::Path, p.display().to_string()).color(T.text_dim)),
-            Err(e) => ui.label(text(Type::Caption, crate::i18n::t_dyn(&e.to_string()).into_owned()).color(T.error)),
-        };
-        ui.label(text(Type::Caption, tr!("The template keeps the document as it is now. The open document doesn't change.")));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(target.is_ok(), egui::Button::new(tr!("Save Template"))).clicked() {
-                submit = true;
-            }
-            if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                cancel = true;
-            }
-        });
-    });
     if submit {
         if let Some(d) = app.templates.save.take() {
-            app.request("file.save_as_template", json!({"folder": folder.display().to_string(), "name": d.name.trim(), "category": d.category.trim()}));
+            app.request(
+                "file.save_as_template",
+                json!({"folder": folder.display().to_string(), "name": d.name.trim(), "category": d.category.trim()}),
+            );
         }
     } else if cancel {
         app.templates.save = None;

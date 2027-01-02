@@ -21,6 +21,20 @@ pub struct StyledClip {
     pub runs: Vec<TextRun>,
 }
 
+/// Style state captured at the start of a live Properties number edit (drag or typing) so Escape
+/// restores uncommitted text status, styled runs, paragraph styles, and pending caret style.
+#[derive(Clone, Debug)]
+pub struct StyleSnapshot {
+    pub field_id: egui::Id,
+    pub original: String,
+    pub runs: Vec<TextRun>,
+    pub paras: Vec<ParagraphStyle>,
+    pub pending: Option<CharStyle>,
+    /// Bridges the opening pass of a field's Craft `EditMenu` (which takes focus before
+    /// `overlay::top` rotates) and its closing pass (before `end_pass` restores focus).
+    pub menu_grace: bool,
+}
+
 impl TextEditing {
     /// Editing `block` (or new text in `style`, when there is none) with its top-left at `at`.
     pub fn new(at: egui::Pos2, element: Option<ElementId>, block: Option<&TextBlock>, style: &anicraft_engine::cmds_text::TextStyle) -> TextEditing {
@@ -32,7 +46,7 @@ impl TextEditing {
             }
         };
         let n = text.chars().count() as u32;
-        TextEditing { at, element, original: text.clone(), last: text.clone(), text, runs, paras, sel: (n, n), pending: None, paste: None, focus: true }
+        TextEditing { at, element, original: text.clone(), last: text.clone(), text, runs, paras, sel: (n, n), pending: None, paste: None, style_snapshot: None, focus: true }
     }
 
     /// The selected characters, first to last.
@@ -57,6 +71,7 @@ impl TextEditing {
         self.runs = rt::replace_runs(&self.runs, start, old_end, typed);
         self.paras = rt::edit_paragraphs(&self.paras, &self.last, start, old_end, &inserted);
         self.last = self.text.clone();
+        self.style_snapshot = None;
     }
 
     /// What the selection shares (`None` attributes are mixed); at a caret, what typing gets.
@@ -170,19 +185,60 @@ pub fn layout_job(runs: &[TextRun], last: &str, text: &str, zoom: f32, wrap: f32
     job
 }
 
+/// Returns keyboard focus to the stage text editor immediately (and on the next stage pass)
+/// with the saved character selection intact, so the next typed letter enters the text rather
+/// than firing a tool shortcut.
+fn refocus_stage_text(ctx: &egui::Context, te: &mut TextEditing) {
+    let id = crate::stage::stage_text_id();
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+        let (a, b) = te.sel;
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a as usize), egui::text::CCursor::new(b as usize))));
+        state.store(ctx, id);
+    }
+    ctx.memory_mut(|m| m.request_focus(id));
+    te.focus = true;
+}
+
+/// Keeps `te.style_snapshot` aligned with the active Properties number gesture: drops it once a
+/// discrete commit (such as an ArrowUp step or drag release) completes or once focus has left the
+/// field outside an open/closing Craft overlay (such as the field's `EditMenu`).
+fn settle_style_snapshot(ctx: &egui::Context, te: &mut TextEditing, active: Option<egui::Id>, committed: bool) {
+    if committed {
+        te.style_snapshot = None;
+        return;
+    }
+    let Some(snap) = te.style_snapshot.as_mut() else { return };
+    if active == Some(snap.field_id) || crate::interface::overlay_open(ctx) {
+        snap.menu_grace = true;
+    } else if snap.menu_grace {
+        snap.menu_grace = false;
+    } else {
+        te.style_snapshot = None;
+    }
+}
+
 /// Applies the editor's runs to the block on the stage (one undo step) when it exists, so the
 /// change shows there now.
-fn push(app: &mut App, label: &'static str) {
+fn push(app: &mut App, ctx: &egui::Context, label: &'static str, field: Option<&egui::Response>, refocus: bool) {
     let Some(te) = app.text_edit.as_mut() else { return };
-    te.focus = true;
+    if field.is_none() && refocus {
+        refocus_stage_text(ctx, te);
+    }
     let Some(id) = te.element else { return };
     if te.text.trim().is_empty() {
         return;
     }
     let p = te.edit_params();
     te.original = te.text.clone();
-    app.run("element.select", json!({"ids": [id.0]}));
-    crate::panels::live(app, label, "text.edit", p);
+    if let Some(resp) = field {
+        crate::panels::transform_fields(app, &[resp], label, |app| {
+            app.run("element.select", json!({"ids": [id.0]}));
+            app.run("text.edit", p);
+        });
+    } else {
+        app.run("element.select", json!({"ids": [id.0]}));
+        crate::panels::live(app, label, "text.edit", p);
+    }
 }
 
 /// Properties while typing on the stage: the selected characters' style (mixed values marked)
@@ -218,20 +274,66 @@ pub fn selection_rows(app: &mut App, ui: &mut egui::Ui) {
         right_margin: para.0.right_margin,
         layout_mixed: para.2,
     };
+    let mut numbers = crate::panels::TextNumberState::default();
     // Its own ids: the block's rows may show in the same panel.
     let r = ui.push_id("text_selection_rows", |ui| {
-        let edit = crate::panels::text_style_rows(app, ui, &mut st, None, Some(&mixed));
-        let more = crate::panels::text_more_rows(ui, &mut extra);
+        let edit = crate::panels::text_style_rows_with(app, ui, &mut st, None, Some(&mixed), Some(&mut numbers));
+        let more = crate::panels::text_more_rows_with(ui, &mut extra, Some(&mut numbers));
         edit.or(more)
     });
     app.text_props_rect = Some(r.response.rect);
-    let Some((label, p)) = r.inner else { return };
-    let (cp, pp) = (CharPatch::parse(&p).unwrap_or_default(), ParaPatch::parse(&p).unwrap_or_default());
+    let ctx = ui.ctx().clone();
+    let Some(edit) = r.inner else {
+        if let Some(te) = app.text_edit.as_mut() {
+            settle_style_snapshot(&ctx, te, numbers.active, numbers.committed);
+            if numbers.finished {
+                refocus_stage_text(&ctx, te);
+            }
+        }
+        return;
+    };
+    if let Some(resp) = &edit.field
+        && crate::interface::escaped(resp)
+    {
+        crate::panels::transform_fields(app, &[resp], edit.label, |_| {});
+        if let Some(te) = app.text_edit.as_mut() {
+            if let Some(snap) = te.style_snapshot.take().filter(|s| s.field_id == resp.id) {
+                te.original = snap.original;
+                te.runs = snap.runs;
+                te.paras = snap.paras;
+                te.pending = snap.pending;
+            }
+            refocus_stage_text(&ctx, te);
+        }
+        return;
+    }
+    let (cp, pp) = (CharPatch::parse(&edit.params).unwrap_or_default(), ParaPatch::parse(&edit.params).unwrap_or_default());
     if let Some(te) = app.text_edit.as_mut() {
+        if let Some(resp) = &edit.field {
+            if te.style_snapshot.as_ref().is_none_or(|s| s.field_id != resp.id) {
+                te.style_snapshot = Some(StyleSnapshot {
+                    field_id: resp.id,
+                    original: te.original.clone(),
+                    runs: te.runs.clone(),
+                    paras: te.paras.clone(),
+                    pending: te.pending.clone(),
+                    menu_grace: true,
+                });
+            }
+        } else {
+            te.style_snapshot = None;
+        }
         te.restyle(&cp);
         te.repara(&pp);
     }
-    push(app, label);
+    let committed = numbers.committed || (edit.field.is_some() && crate::interface::number_committed(&ctx));
+    push(app, &ctx, edit.label, edit.field.as_ref(), !numbers.keep_focus);
+    if let Some(te) = app.text_edit.as_mut() {
+        settle_style_snapshot(&ctx, te, numbers.active, committed);
+        if numbers.finished {
+            refocus_stage_text(&ctx, te);
+        }
+    }
 }
 
 /// Before the editor sees this frame's input: Copy and Cut keep the selection's styles, and a
@@ -335,5 +437,368 @@ mod tests {
         // The editor shows each run in its own format.
         let job = layout_job(&te.runs, &te.last, &te.text, 1.0, 300.0);
         assert!(job.sections.len() >= 2);
+    }
+
+    fn text_block(app: &App) -> anicraft_engine::doc::TextBlock {
+        app.s
+            .visible_elements()
+            .into_iter()
+            .find_map(|e| match &e.kind {
+                anicraft_engine::doc::ElementKind::Text(t) => Some((**t).clone()),
+                _ => None,
+            })
+            .expect("text block on stage")
+    }
+
+    fn run_app_frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> Vec<(egui::accesskit::NodeId, egui::accesskit::Node)> {
+        crate::interface::before_input(ctx, 1.0);
+        let input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+    }
+
+    fn node_center(nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str) -> egui::Pos2 {
+        let b = nodes
+            .iter()
+            .find(|(_, n)| !n.is_hidden() && n.label() == Some(label))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("missing node {label:?}"));
+        egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+    }
+
+    fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn key_tap(key: egui::Key) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]
+    }
+
+    #[test]
+    fn escape_during_size_drag_preserves_uncommitted_text_and_styles() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.run("text.create", json!({"text": "Hello", "x": 80, "y": 80, "size": 24.0}));
+        let id = app.s.selected_elements()[0].1.id;
+        let block = text_block(&app);
+        let undo_before = app.s.history().undo_len();
+
+        // Double-click / open existing block, type " world", select "world".
+        let mut te = TextEditing::new(egui::pos2(80.0, 80.0), Some(id), Some(&block), &app.s.text_style);
+        te.text = "Hello world".into();
+        te.sync();
+        te.sel = (6, 11);
+        app.text_edit = Some(te);
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        let size_pt = node_center(&nodes, "Font size");
+        let mid = size_pt + egui::vec2(40.0, 0.0);
+        let end = size_pt + egui::vec2(80.0, 0.0);
+
+        // Drag Size: live update changes both the editor's runs and the document inside the gesture.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(mid)]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(end)]);
+        assert!(app.text_edit.as_ref().unwrap().summary().size.unwrap() > 24.0, "drag changed live size");
+
+        // Escape reverts the drag gesture AND restores pre-drag original/runs without losing " world".
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![primary(end, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        let te = app.text_edit.as_ref().expect("text editor stayed open after Escape in Size");
+        assert_eq!(te.text, "Hello world");
+        assert_eq!(te.original, "Hello", "uncommitted typed text stays dirty after Escape");
+        assert!((te.summary().size.unwrap() - 24.0).abs() < 1e-3, "selected word reverted to pre-drag size");
+        assert_eq!(text_block(&app).text, "Hello", "document reverted to pre-drag text");
+        assert_eq!(app.s.history().undo_len(), undo_before, "Escape left no extra undo step");
+
+        // Finish the text edit: "Hello world" commits cleanly with pre-drag styles, and Undo reverts to "Hello".
+        crate::stage::commit_text(&mut app);
+        let final_block = text_block(&app);
+        assert_eq!(final_block.text, "Hello world");
+        assert!(final_block.styled_runs().iter().all(|r| (r.style.size - 24.0).abs() < 1e-3));
+        assert_eq!(app.s.history().undo_len(), undo_before + 1);
+        app.run("edit.undo", json!({}));
+        assert_eq!(text_block(&app).text, "Hello");
+    }
+
+    #[test]
+    fn escape_during_new_text_drag_reverts_style_and_keeps_pending_caret_style() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+
+        // 1. New text (no element in document yet): type a word, select it, drag Size, press Escape.
+        let mut te = TextEditing::new(egui::pos2(80.0, 80.0), None, None, &app.s.text_style);
+        let initial_size = te.summary().size.unwrap();
+        te.text = "Draft".into();
+        te.sync();
+        te.sel = (0, 5);
+        app.text_edit = Some(te);
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        let size_pt = node_center(&nodes, "Font size");
+        let end = size_pt + egui::vec2(80.0, 0.0);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt + egui::vec2(40.0, 0.0))]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(end)]);
+        assert!(app.text_edit.as_ref().unwrap().summary().size.unwrap() > initial_size, "drag changed new text size");
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![primary(end, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        let reverted = app.text_edit.as_ref().expect("new text stays open").summary().size.unwrap();
+        assert!((reverted - initial_size).abs() < 1e-3, "new text reverted to {initial_size}, got {reverted}");
+
+        // 2. Existing block with Bold picked at caret: drag Size, press Escape -> pending keeps Bold & original size.
+        crate::stage::commit_text(&mut app);
+        let id = app.s.selected_elements()[0].1.id;
+        let block = text_block(&app);
+        let mut te = TextEditing::new(egui::pos2(80.0, 80.0), Some(id), Some(&block), &app.s.text_style);
+        te.sel = (5, 5);
+        te.restyle(&CharPatch { bold: Some(true), ..CharPatch::default() });
+        assert!(te.pending.as_ref().is_some_and(|p| p.bold), "Bold is pending at caret");
+        app.text_edit = Some(te);
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        let size_pt = node_center(&nodes, "Font size");
+        let end = size_pt + egui::vec2(80.0, 0.0);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt + egui::vec2(40.0, 0.0))]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(end)]);
+        assert!(app.text_edit.as_ref().unwrap().summary().size.unwrap() > initial_size);
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![primary(end, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        let pending = app.text_edit.as_ref().unwrap().pending.as_ref().expect("pending caret style kept after Escape");
+        assert!(pending.bold, "Bold pending caret style survived Escape");
+        assert!((pending.size - initial_size).abs() < 1e-3, "pending caret size reverted to {initial_size}");
+
+        // 3. Click Size (no value change) and press Escape: uncommitted text styles and pending caret style stay intact.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![primary(size_pt, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![]);
+        let pending = app.text_edit.as_ref().unwrap().pending.as_ref().expect("pending caret style survived unchanged Escape");
+        assert!(pending.bold);
+    }
+
+    #[test]
+    fn releasing_text_style_number_drag_returns_focus_to_stage_text() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.run("text.create", json!({"text": "Hello", "x": 80, "y": 80, "size": 24.0}));
+        let id = app.s.selected_elements()[0].1.id;
+        let block = text_block(&app);
+        app.tool = crate::app::Tool::Select;
+        app.text_edit = Some(TextEditing::new(egui::pos2(80.0, 80.0), Some(id), Some(&block), &app.s.text_style));
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        let size_pt = node_center(&nodes, "Font size");
+        let mid = size_pt + egui::vec2(30.0, 0.0);
+        let end = size_pt + egui::vec2(60.0, 0.0);
+
+        // Drag Size and release with no pointer motion on the release frame.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(mid)]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(end)]);
+        run_app_frame(&ctx, &mut app, vec![primary(end, false)]);
+
+        // Immediately type 'b' on the very next frame: it must go into the stage text, not switch to Brush.
+        run_app_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::Key { key: egui::Key::B, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+                egui::Event::Text("b".into()),
+                egui::Event::Key { key: egui::Key::B, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert_eq!(app.tool, crate::app::Tool::Select, "typing 'b' after Size drag must not switch to Brush");
+        assert_eq!(app.text_edit.as_ref().expect("text edit still open").text, "Hellob", "'b' was typed into stage text");
+    }
+
+    #[test]
+    fn escape_after_size_context_menu_preserves_uncommitted_text_and_styles() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.run("text.create", json!({"text": "Hello", "x": 80, "y": 80, "size": 24.0}));
+        let id = app.s.selected_elements()[0].1.id;
+        let block = text_block(&app);
+        let undo_before = app.s.history().undo_len();
+
+        let mut te = TextEditing::new(egui::pos2(80.0, 80.0), Some(id), Some(&block), &app.s.text_style);
+        te.text = "Hello world".into();
+        te.sync();
+        te.sel = (6, 11);
+        app.text_edit = Some(te);
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        let size_pt = node_center(&nodes, "Font size");
+        let secondary = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Secondary,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        // Focus Size and type "48" live.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![primary(size_pt, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::Text("48".into())]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        assert!((app.text_edit.as_ref().unwrap().summary().size.unwrap() - 48.0).abs() < 1e-3, "typed 48 live");
+        assert!(app.s.in_gesture(), "Size edit holds live document gesture open");
+
+        // Right-click Size to open its Craft EditMenu overlay.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), secondary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![secondary(size_pt, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        assert!(crate::interface::overlay_open(&ctx), "Size EditMenu opened");
+
+        // First Escape closes EditMenu and returns focus to Size; snapshot stays alive across close.
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        assert!(!crate::interface::overlay_open(&ctx), "first Escape closed EditMenu");
+        assert!(app.text_edit.as_ref().unwrap().style_snapshot.is_some(), "style snapshot survived EditMenu open/close");
+
+        // Second Escape cancels Size: document and editor both revert while keeping "Hello world" dirty.
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![]);
+        let te = app.text_edit.as_ref().expect("text editor stayed open after second Escape");
+        assert_eq!(te.text, "Hello world");
+        assert_eq!(te.original, "Hello", "uncommitted text stays dirty after second Escape");
+        assert!((te.summary().size.unwrap() - 24.0).abs() < 1e-3, "selected word reverted to 24 px");
+        assert_eq!(text_block(&app).text, "Hello", "document reverted to pre-edit text");
+        assert_eq!(app.s.history().undo_len(), undo_before, "cancelled edit left no undo step");
+
+        // Committing the text edit preserves "Hello world" at 24 px and Undo restores "Hello".
+        crate::stage::commit_text(&mut app);
+        let committed = text_block(&app);
+        assert_eq!(committed.text, "Hello world");
+        assert!(committed.styled_runs().iter().all(|r| (r.style.size - 24.0).abs() < 1e-3));
+        assert_eq!(app.s.history().undo_len(), undo_before + 1);
+        app.run("edit.undo", json!({}));
+        assert_eq!(text_block(&app).text, "Hello");
+    }
+
+    #[test]
+    fn escape_after_arrow_up_step_in_size_reverts_to_stepped_value_in_both_editor_and_document() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.run("text.create", json!({"text": "Hello", "x": 80, "y": 80, "size": 24.0}));
+        let id = app.s.selected_elements()[0].1.id;
+        let block = text_block(&app);
+        let undo_before = app.s.history().undo_len();
+
+        let te = TextEditing::new(egui::pos2(80.0, 80.0), Some(id), Some(&block), &app.s.text_style);
+        app.text_edit = Some(te);
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        // Select all characters in the stage text editor so Size edits the text runs, not just a caret style.
+        run_app_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::COMMAND },
+            ],
+        );
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.text_edit.as_ref().unwrap().range(), (0, 5), "whole word selected in stage text");
+        let size_pt = node_center(&nodes, "Font size");
+
+        // Focus Size and press ArrowUp: commits the stepped size as its own undo step while keeping focus.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![primary(size_pt, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.text_edit.as_ref().unwrap().range(), (0, 5), "the stage selection outlives the click that moves the focus to Size");
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::ArrowUp));
+        run_app_frame(&ctx, &mut app, vec![]);
+        let stepped = app.text_edit.as_ref().unwrap().summary().size.unwrap();
+        assert!(stepped > 24.0, "ArrowUp stepped Size above 24 (got {stepped})");
+        assert_eq!(
+            app.s.history().undo_len(),
+            undo_before + 1,
+            "ArrowUp committed its own undo step (sel={:?}, in_gesture={}, doc_size={}, stepped={stepped}, snap={:?})",
+            app.text_edit.as_ref().unwrap().range(),
+            app.s.in_gesture(),
+            text_block(&app).styled_runs()[0].style.size,
+            app.text_edit.as_ref().unwrap().style_snapshot.is_some(),
+        );
+
+        // Select all, type "40", then press Escape: both editor and document must revert to `stepped`.
+        run_app_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::COMMAND },
+            ],
+        );
+        run_app_frame(&ctx, &mut app, vec![egui::Event::Text("40".into())]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        assert!((app.text_edit.as_ref().unwrap().summary().size.unwrap() - 40.0).abs() < 1e-3, "typed 40 live");
+
+        run_app_frame(&ctx, &mut app, key_tap(egui::Key::Escape));
+        run_app_frame(&ctx, &mut app, vec![]);
+        let editor_size = app.text_edit.as_ref().expect("text edit stays open").summary().size.unwrap();
+        let doc_size = text_block(&app).styled_runs()[0].style.size;
+        assert!((editor_size - stepped).abs() < 1e-3, "editor reverted to stepped {stepped}, got {editor_size}");
+        assert!((doc_size - stepped).abs() < 1e-3, "document reverted to stepped {stepped}, got {doc_size}");
+        assert_eq!(app.s.history().undo_len(), undo_before + 1, "Escape left only the ArrowUp undo step");
+    }
+
+    #[test]
+    fn blurring_text_style_number_to_another_field_does_not_steal_focus_back() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.run("text.create", json!({"text": "Hello", "x": 80, "y": 80, "size": 24.0}));
+        let id = app.s.selected_elements()[0].1.id;
+        let block = text_block(&app);
+        let mut te = TextEditing::new(egui::pos2(80.0, 80.0), Some(id), Some(&block), &app.s.text_style);
+        te.sel = (0, 5);
+        app.text_edit = Some(te);
+
+        run_app_frame(&ctx, &mut app, vec![]);
+        let nodes = run_app_frame(&ctx, &mut app, vec![]);
+        let size_pt = node_center(&nodes, "Font size");
+        let letter_pt = node_center(&nodes, "Letter spacing");
+
+        // Focus Size, type an expression ("24+10") that evaluates on blur, then click Letter spacing.
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(size_pt), primary(size_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![primary(size_pt, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::Text("24+10".into())]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        run_app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(letter_pt), primary(letter_pt, true)]);
+        run_app_frame(&ctx, &mut app, vec![primary(letter_pt, false)]);
+        run_app_frame(&ctx, &mut app, vec![]);
+        assert!((app.text_edit.as_ref().unwrap().summary().size.unwrap() - 34.0).abs() < 1e-3, "expression committed on blur");
+        assert!(!ctx.memory(|m| m.has_focus(crate::stage::stage_text_id())), "blurring Size to Letter spacing did not yank focus back to stage text");
     }
 }

@@ -6,6 +6,7 @@
 //! `explorer::tree` (what `explorer.tree` pages for scripts), made again only when the document
 //! or the view changes; the list draws only the rows in view.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -14,6 +15,9 @@ use anicraft_engine::StateId;
 use anicraft_engine::doc::{LayerKind, SymbolKind};
 use anicraft_engine::explorer::{self, NodeKind, Options, Row, Show, Tree};
 use anicraft_engine::find::Scope;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props as _, ShowContainer as _};
+use craft::ui::layout_components::Stack;
 use egui::{Key, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -175,7 +179,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         // The search takes what the Show button (as wide as its translation) leaves.
         let menu_w_id = ui.scope_id().with("explorer_show_w");
         let menu_w = ui.data(|d| d.get_temp::<f32>(menu_w_id)).unwrap_or(72.0) + ui.spacing().item_spacing.x;
-        let search = ui.add(egui::TextEdit::singleline(&mut app.explorer.filter).hint_text(tr!("Search")).desired_width((ui.available_width() - menu_w).max(crate::theme::MIN_FIELD)));
+        let search = ui.add(crate::interface::Input::new(&mut app.explorer.filter).hint_text(tr!("Search")).desired_width((ui.available_width() - menu_w).max(crate::theme::MIN_FIELD)));
         search.set_name(tr!("Search the Movie Explorer"));
         if search.changed() {
             app.explorer.changed();
@@ -190,14 +194,20 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 (&mut s.media, tr!("Sounds and bitmaps"), tr!("Sounds on keyframes, and bitmaps")),
                 (&mut s.frames, tr!("Layers and frames"), tr!("Off: what is on them, straight under the scene")),
             ] {
-                changed |= ui.checkbox(on, label).on_hover_text(tip).changed();
+                changed |= ui.check(on, label).on_hover_text(tip).changed();
             }
-            ui.separator();
-            changed |= ui.radio_value(&mut app.explorer.this_scene, false, tr!("All scenes")).changed();
-            changed |= ui.radio_value(&mut app.explorer.this_scene, true, tr!("This scene")).changed();
-            ui.separator();
+            ui.rule();
+            let before = app.explorer.this_scene;
+            RadioGroup::new(tr!("Scenes"), Bind::bound(&mut app.explorer.this_scene)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    crate::interface::radio(ui, Radio::new(false).label(tr!("All scenes")));
+                    crate::interface::radio(ui, Radio::new(true).label(tr!("This scene")));
+                });
+            });
+            changed |= app.explorer.this_scene != before;
+            ui.rule();
             let mut defs = !app.explorer.hide_definitions;
-            if ui.checkbox(&mut defs, tr!("Symbol definitions")).on_hover_text(tr!("Every symbol in the Library, with what is inside it")).changed() {
+            if ui.check(&mut defs, tr!("Symbol definitions")).on_hover_text(tr!("Every symbol in the Library, with what is inside it")).changed() {
                 app.explorer.hide_definitions = !defs;
                 changed = true;
             }
@@ -215,11 +225,11 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     let t = tree(app);
     if t.rows.is_empty() {
-        ui.label(text(Type::Caption, if app.explorer.filter.trim().is_empty() { tr!("Nothing to show: turn on more Show buttons.") } else { tr!("Nothing matches the search.") }));
+        ui.caption(text(Type::Caption, if app.explorer.filter.trim().is_empty() { tr!("Nothing to show: turn on more Show buttons.") } else { tr!("Nothing matches the search.") }));
         return;
     }
     let summary = if t.truncated { trn!("The first {n} row", "The first {n} rows", t.rows.len()) } else { trn!("{n} row", "{n} rows", t.rows.len()) };
-    ui.label(text(Type::Caption, summary));
+    ui.caption(text(Type::Caption, summary));
     list(app, ui, &t);
 }
 

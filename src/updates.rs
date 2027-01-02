@@ -1,4 +1,5 @@
 //! Native release checks and verified installation through craft-update's platform helpers.
+use crate::interface::EditorUi as _;
 use craft_update::pins::{Choice, Pins};
 use craft_update::{App, Http, Paths, Platform, Release, Stop, self_update};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -206,13 +207,13 @@ impl Updates {
                 .default_width(440.0)
                 .max_width((ctx.content_rect().width() - 32.0).max(160.0))
                 .show(ctx, |ui| {
-                    ui.label(tr!("AniCraft {version}", version = VERSION));
-                    ui.label(&self.message);
+                    ui.selectable_caption(crate::theme::Type::Body, tr!("AniCraft {version}", version = VERSION), crate::interface::TextTone::Normal);
+                    ui.selectable_caption(crate::theme::Type::Body, &self.message, crate::interface::TextTone::Normal);
                     if !safe_to_install && self.release.is_some() {
-                        ui.label(tr!("Save your work and stop running tasks before installing an update."));
+                        ui.caption(tr!("Save your work and stop running tasks before installing an update."));
                     }
                     if self.release.is_some() && !self.installable {
-                        ui.label(tr!("Use Releases or your package manager to update this installation."));
+                        ui.caption(tr!("Use Releases or your package manager to update this installation."));
                     }
                     ui.horizontal(|ui| {
                         if let Some(release) = &self.release {
@@ -220,13 +221,13 @@ impl Updates {
                             install = ui
                                 .add_enabled(
                                     safe_to_install && self.installable && self.worker.is_none() && self.restart.is_none(),
-                                    egui::Button::new(tr!("Update and restart")),
+                                    crate::interface::Action::new(tr!("Update and restart")),
                                 )
                                 .clicked();
                         } else {
                             ui.hyperlink_to(tr!("Releases"), APP.releases_url());
                         }
-                        again = ui.add_enabled(self.worker.is_none() && !self.installing, egui::Button::new(tr!("Check again"))).clicked();
+                        again = ui.add_enabled(self.worker.is_none() && !self.installing, crate::interface::Action::new(tr!("Check again"))).clicked();
                     });
                 });
             self.open = open || self.installing;
@@ -271,10 +272,15 @@ impl Updates {
     }
     /// Start the prepared helper only after the app's normal exit path has accepted closing.
     pub fn finish(&mut self) {
-        if let Some(restart) = self.restart.take()
-            && let Err(error) = restart.start()
-        {
-            eprintln!("Couldn't restart after updating: {error}");
+        if let Some(restart) = self.restart.take() {
+            // The update was installed with nothing unsaved (`safe_to_install`) and the close it
+            // asked for is accepted as a clean end: the session's graphics marker goes before the
+            // helper starts, so the restart is not counted as a freeze (#1166).
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::startup::disarm_session();
+            if let Err(error) = restart.start() {
+                eprintln!("Couldn't restart after updating: {error}");
+            }
         }
     }
 }

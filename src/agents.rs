@@ -15,7 +15,7 @@ use anicraft_cli::{agents as cli_agents, control, mcp};
 use anicraft_engine::access::Roots;
 use craft_automation::agents::{AgentLink, AgentLinkStatus, AgentSettings, AgentSwitch, LinkProblem};
 use craft_automation::control::{ControlChannel, result_reply};
-use craft_ui::runtime::windows::WindowHost;
+use craft::ui::runtime::windows::WindowHost;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;

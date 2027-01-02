@@ -1,5 +1,6 @@
 //! The Array panel retains unfinished settings for recovery after cancellation.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::{App, Drag};
 use crate::array_gizmo::{Endpoints, Geometry, GizmoDrag, GridGeometry, RADIAL_FIELD_LIMIT};
@@ -634,7 +635,7 @@ pub(crate) fn history_command(app: &mut App, redo: bool) -> Option<Value> {
 
 pub(crate) fn history_shortcut(app: &mut App, ctx: &egui::Context) -> bool {
     if !app.s.array_preview_active() || focused_text(ctx).is_some() || app.modal_open()
-        || app.palette.is_some() || egui::Popup::is_any_open(ctx)
+        || app.palette.is_some() || crate::interface::any_popup_open(ctx)
     {
         return false;
     }
@@ -664,9 +665,9 @@ pub(crate) fn edit_bar(app: &mut App, ui: &mut Ui) {
     crate::theme::toolbar_scroll_bars(ui);
     egui::ScrollArea::horizontal().min_scrolled_width(0.0).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
-            ui.label(text(Type::Label, tr!("Array preview")));
+            ui.caption(text(Type::Label, tr!("Array preview")));
             if !app.panel_visible(Panel::Array) || app.dock.is_floating(Panel::Array) {
-                let button = ui.button(tr!("Show Array"));
+                let button = ui.action(tr!("Show Array"));
                 if button.gained_focus() {
                     button.scroll_to_me(None);
                 }
@@ -690,7 +691,7 @@ fn commit_as(state: &mut State, s: &mut Session, ui: &mut Ui) {
     let Some(settings) = state.settings.as_ref().filter(|_| state.active.is_some()) else { return };
     let timeline_supported = state.timeline_mode().is_some();
     let mut output = settings.commit_as;
-    ui.label(text(Type::Label, tr!("Commit As")));
+    ui.caption(text(Type::Label, tr!("Commit As")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (choice, label) in [
@@ -699,7 +700,7 @@ fn commit_as(state: &mut State, s: &mut Session, ui: &mut Ui) {
         ] {
             let response = ui.add_enabled(
                 !state.reset_pending && (choice == CommitAs::Spatial || timeline_supported),
-                egui::Button::selectable(output == choice, text(Type::Body, label)),
+                crate::interface::Action::choice(output == choice, text(Type::Body, label)),
             );
             let response = if choice == CommitAs::Timeline {
                 response.on_disabled_hover_text(tr!("Timeline Animation is available for Linear and Radial Arrays only."))
@@ -719,7 +720,7 @@ fn commit_as(state: &mut State, s: &mut Session, ui: &mut Ui) {
 }
 
 fn commit_button(state: &mut State, s: &mut Session, ui: &mut Ui) {
-    let commit = ui.add_enabled(state.can_commit(), egui::Button::new(tr!("Commit")));
+    let commit = ui.add_enabled(state.can_commit(), crate::interface::Action::new(tr!("Commit")));
     let commit = if state.timeline_mode().is_none()
         && state.settings.as_ref().is_some_and(|settings| settings.commit_as == CommitAs::Timeline)
     {
@@ -753,11 +754,11 @@ fn finish_buttons(state: &mut State, s: &mut Session, ui: &mut Ui) {
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
     } else {
-        ui.label(text(Type::Caption, tr!("Animation settings appear on Commit.")));
+        ui.caption(text(Type::Caption, tr!("Animation settings appear on Commit.")));
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         commit_button(state, s, ui);
-        if ui.button(tr!("Cancel")).clicked() {
+        if ui.action(tr!("Cancel")).clicked() {
             state.finish(s, false);
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
@@ -787,7 +788,7 @@ pub(crate) fn show_timeline_modal(app: &mut App, ctx: &egui::Context) {
             egui::vec2(ui.available_width(), target),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                cancel = ui.add_sized([target, target], egui::Button::new(text(Type::Label, "×")))
+                cancel = ui.add_sized([target, target], crate::interface::Action::new(text(Type::Label, "×")))
                     .named(tr!("Close")).on_hover_text(tr!("Close")).clicked();
                 let title = tr!("Create Timeline Animation");
                 title_motion = ui.add_sized(
@@ -801,7 +802,7 @@ pub(crate) fn show_timeline_modal(app: &mut App, ctx: &egui::Context) {
         form_row(ui, FORM_LABEL_DIALOG, tr!("Duration (frames)"), |ui| {
             let max = (anicraft_engine::MAX_FRAME + 1).saturating_sub(app.s.frame).max(2);
             if with_type(ui, Type::Data, |ui| ui.add(
-                egui::DragValue::new(&mut config.frames).range(2..=max).max_decimals(0)
+                crate::interface::Number::new(&mut config.frames).range(2..=max).max_decimals(0)
             )).named(tr!("Duration (frames)")).changed() {
                 config.error = None;
             }
@@ -809,20 +810,20 @@ pub(crate) fn show_timeline_modal(app: &mut App, ctx: &egui::Context) {
         form_row(ui, FORM_LABEL_DIALOG, tr!("Duration (seconds)"), |ui| {
             let seconds = f64::from(config.frames) / f64::from(app.s.doc.stage.fps);
             let formatted = format!("{seconds:.2}");
-            ui.label(text(Type::Data, &formatted))
+            ui.caption(text(Type::Data, &formatted))
                 .named(&tr!("{seconds} seconds", seconds = formatted));
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Animation Type"), |ui| {
             if app.array_panel.timeline_mode() == Some(Mode::Radial) {
-                ui.label(text(Type::Body, tr!("Motion Tween"))).named(tr!("Motion Tween"));
+                ui.caption(text(Type::Body, tr!("Motion Tween"))).named(tr!("Motion Tween"));
                 return;
             }
             let before = config.hold;
-            egui::ComboBox::from_id_salt("array_animation_type")
+            crate::interface::Picker::new("array_animation_type")
                 .selected_text(if config.hold { tr!("Hold Keyframes") } else { tr!("Classic Tween") })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut config.hold, false, tr!("Classic Tween"));
-                    ui.selectable_value(&mut config.hold, true, tr!("Hold Keyframes"));
+                    ui.choose(&mut config.hold, false, tr!("Classic Tween"));
+                    ui.choose(&mut config.hold, true, tr!("Hold Keyframes"));
                 })
                 .response
                 .named(tr!("Animation Type"));
@@ -832,11 +833,11 @@ pub(crate) fn show_timeline_modal(app: &mut App, ctx: &egui::Context) {
         });
         if let Some(error) = &config.error {
             egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                ui.label(text(Type::Caption, crate::i18n::t_dyn(&error.to_string())));
+                ui.selectable_caption(Type::Caption, crate::i18n::t_dyn(&error.to_string()), crate::interface::TextTone::Faint);
             });
         }
         if let Some(anicraft_engine::EngineError::ArrayDuration { suggested: Some(frames), .. }) = config.error.as_ref()
-            && ui.button(tr!("Use {frames} frames", frames = frames)).clicked()
+            && ui.action(tr!("Use {frames} frames", frames = frames)).clicked()
         {
             // The engine checked every required key at this exact duration.
             config.frames = *frames;
@@ -844,8 +845,8 @@ pub(crate) fn show_timeline_modal(app: &mut App, ctx: &egui::Context) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            cancel |= ui.button(tr!("Cancel")).clicked();
-            create = ui.button(tr!("Create Animation")).clicked();
+            cancel |= ui.action(tr!("Cancel")).clicked();
+            create = ui.action(tr!("Create Animation")).clicked();
         });
     });
     if title_motion != egui::Vec2::ZERO {
@@ -903,7 +904,7 @@ pub(crate) fn remember_text_focus(ctx: &egui::Context) {
 }
 
 fn focused_text(ctx: &egui::Context) -> Option<Id> {
-    ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused())
+    ctx.memory(|m| m.focused()).filter(|_| crate::interface::editing_text(ctx))
 }
 
 pub(crate) fn finish_frame(app: &mut App, ctx: &egui::Context) {
@@ -1239,7 +1240,7 @@ pub(crate) fn escape(app: &mut App, ctx: &egui::Context) {
         || app.modal_open()
         || app.palette.is_some()
         || app.dock_view.drag.is_some()
-        || egui::Popup::is_any_open(ctx)
+        || crate::interface::any_popup_open(ctx)
     {
         return;
     }
@@ -1273,7 +1274,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let prior = state.mode();
     let mut mode = prior;
     form_row(ui, FORM_LABEL_DOCK, tr!("Array type"), |ui| {
-        egui::ComboBox::from_id_salt("array_type")
+        crate::interface::Picker::new("array_type")
             .selected_text(match mode {
                 None => tr!("None"),
                 Some(Mode::Linear) => tr!("Linear"),
@@ -1281,13 +1282,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 Some(Mode::Radial) => tr!("Radial"),
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, None, tr!("None"));
+                ui.choose(&mut mode, None, tr!("None"));
                 ui.add_enabled_ui(eligible, |ui| {
-                    ui.selectable_value(&mut mode, Some(Mode::Linear), tr!("Linear"));
-                    ui.selectable_value(&mut mode, Some(Mode::Grid), tr!("Grid"));
-                    ui.selectable_value(&mut mode, Some(Mode::Radial), tr!("Radial"));
+                    ui.choose(&mut mode, Some(Mode::Linear), tr!("Linear"));
+                    ui.choose(&mut mode, Some(Mode::Grid), tr!("Grid"));
+                    ui.choose(&mut mode, Some(Mode::Radial), tr!("Radial"));
                 });
-                ui.add_enabled(false, egui::Button::selectable(false, tr!("Along Path")));
+                ui.add_enabled(false, crate::interface::Action::choice(false, tr!("Along Path")));
             })
             .response
             .named(tr!("Array type"));
@@ -1305,7 +1306,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
     }
     if !eligible {
-        ui.label(text(Type::Caption, tr!("Select one symbol instance on the active layer to make an array.")));
+        ui.caption(text(Type::Caption, tr!("Select one symbol instance on the active layer to make an array.")));
     }
 
     if let Some(mode) = state.mode() {
@@ -1318,7 +1319,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             let mut gesture = ctx.dragged_id().or_else(|| ctx.drag_stopped_id()).map(|id| EditGesture::Pointer(viewport, id))
                 .or_else(|| focused_text(ctx).map(|id| EditGesture::Text(viewport, id)));
             let before = state.before_edit(gesture);
-            let changed = ui.add_enabled_ui(!state.reset_pending, |ui| {
+            let info = egui::UiStackInfo::default().with_tag(crate::interface::LIVE_EDITS);
+            let changed = ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), |ui| {
+                if state.reset_pending { ui.disable(); }
                 settings_ui(ui, state, mode, &mut app.scale_lock, &mut gesture)
             }).inner;
             if changed {
@@ -1329,22 +1332,22 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
     }
     if let Some(error) = &state.error {
-        ui.label(text(Type::Caption, crate::i18n::t_dyn(error)));
+        ui.selectable_caption(Type::Caption, crate::i18n::t_dyn(error), crate::interface::TextTone::Faint);
     }
 
     ui.add_space(8.0);
     if state.reset_pending {
-        ui.label(text(Type::Body, tr!("Reset the remembered Array settings?")));
+        ui.caption(text(Type::Body, tr!("Reset the remembered Array settings?")));
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tr!("Reset Settings")).clicked() {
+            if ui.action(tr!("Reset Settings")).clicked() {
                 state.reset(&mut app.s);
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
             }
-            if ui.button(tr!("Keep Settings")).clicked() {
+            if ui.action(tr!("Keep Settings")).clicked() {
                 state.reset_pending = false;
             }
         });
-    } else if ui.add_enabled(state.settings.is_some(), egui::Button::new(tr!("Reset Settings to Defaults"))).clicked() {
+    } else if ui.add_enabled(state.settings.is_some(), crate::interface::Action::new(tr!("Reset Settings to Defaults"))).clicked() {
         if state.customized() {
             state.reset_pending = true;
         } else {
@@ -1353,7 +1356,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
     }
     if state.active.is_some() {
-        ui.separator();
+        ui.rule();
         finish_buttons(state, &mut app.s, ui);
     }
 }
@@ -1504,7 +1507,7 @@ pub(crate) fn wheel_steps(ui: &Ui, id: Id, target: Option<Id>) -> Option<i32> {
     const POINTS_PER_STEP: f32 = 40.0;
     const MAX_POINTS_PER_PASS: f32 = 8.0 * POINTS_PER_STEP;
     let frame = ui.ctx().cumulative_frame_nr();
-    let target = target.filter(|_| !egui::Popup::is_any_open(ui.ctx()) && focused_text(ui.ctx()).is_none()
+    let target = target.filter(|_| !crate::interface::any_popup_open(ui.ctx()) && focused_text(ui.ctx()).is_none()
         && !ui.input(|i| i.pointer.any_down()));
     // Motion counts only toward the frame it was kept in, or the very next one: a discarded pass
     // re-runs the same frame number. A control hidden in between (its section collapsed, the panel
@@ -1570,9 +1573,9 @@ fn distribution_fields(ui: &mut Ui, settings: &mut Settings, mode: Mode) -> bool
     section(ui, "array_distribution", Section::Rule, tr!("Distribution"), None, |ui| {
         if mode != Mode::Grid {
             ui.horizontal_wrapped(|ui| {
-                ui.label(text(Type::Label, tr!("Instances")));
+                ui.caption(text(Type::Label, tr!("Instances")));
                 let response = with_type(ui, Type::Data, |ui| {
-                    ui.add(egui::DragValue::new(&mut settings.count).range(1..=MAX_ARRAY_INSTANCES))
+                    ui.add(crate::interface::Number::new(&mut settings.count).range(1..=MAX_ARRAY_INSTANCES))
                 }).named(tr!("Instances"));
                 changed |= count_wheel(ui, &response, &mut settings.count, MAX_ARRAY_INSTANCES) || response.changed();
             });
@@ -1601,7 +1604,7 @@ fn grid_fields(ui: &mut Ui, grid: &mut GridSettings) -> bool {
                 let mut count = grid.geometry.counts[axis];
                 let limit = grid.count_limit(axis);
                 let response = with_type(ui, Type::Data, |ui| {
-                    ui.add(egui::DragValue::new(&mut count).range(1..=limit).clamp_existing_to_range(false))
+                    ui.add(crate::interface::Number::new(&mut count).range(1..=limit))
                 }).named(label);
                 if count_wheel(ui, &response, &mut count, limit) || response.changed() {
                     grid.set_count(axis, count);
@@ -1655,7 +1658,7 @@ fn grid_fields(ui: &mut Ui, grid: &mut GridSettings) -> bool {
                     if icon_button(ui, label, Some(grid.property_distribution == mode), icon).clicked() {
                         grid.property_distribution = mode;
                     }
-                    ui.label(text(Type::Caption, label));
+                    ui.caption(text(Type::Caption, label));
                 });
             }
         });
@@ -1681,7 +1684,7 @@ fn stagger_axis_fields(ui: &mut Ui, axis: &mut GridStaggerAxis, label: &str, [ev
     form_row(ui, FORM_LABEL_DOCK, tr!("Every N"), |ui| {
         let mut value = axis.every.get();
         with_type(ui, Type::Data, |ui| {
-            ui.add(egui::DragValue::new(&mut value).range(1..=u32::MAX))
+            ui.add(crate::interface::Number::new(&mut value).range(1..=u32::MAX))
         }).named(every);
         if let Some(value) = NonZeroU32::new(value) {
             axis.every = value;
@@ -1720,11 +1723,11 @@ fn easing_fields(ui: &mut Ui, easing: &mut ArrayEasing, selected: Option<&mut Pr
     let before = easing.clone();
     let mut local_changed = false;
     form_row(ui, FORM_LABEL_DOCK, tr!("Mode"), |ui| {
-        egui::ComboBox::from_id_salt("array_ease_mode")
+        crate::interface::Picker::new("array_ease_mode")
             .width(144.0).truncate().selected_text(mode_label(easing.mode))
             .show_ui(ui, |ui| {
                 for mode in [ArrayEaseMode::Global, ArrayEaseMode::PerSegment] {
-                    ui.selectable_value(&mut easing.mode, mode, mode_label(mode));
+                    ui.choose(&mut easing.mode, mode, mode_label(mode));
                 }
             }).response.named(tr!("Easing mode"));
     });
@@ -1752,7 +1755,7 @@ fn easing_fields(ui: &mut Ui, easing: &mut ArrayEasing, selected: Option<&mut Pr
             }
         }
     });
-    ui.label(text(Type::Label, tr!("Apply to")));
+    ui.caption(text(Type::Label, tr!("Apply to")));
     let labels = [tr!("Distribution"), tr!("Transform"), tr!("Colour Effect"), tr!("Filters")];
     let font = egui::TextStyle::Body.resolve(ui.style());
     let longest = labels.iter().map(|label| {
@@ -1857,16 +1860,17 @@ fn filter_stops(ui: &mut Ui, source: &[FilterEntry], filters: &mut [Filter], ope
                     ui.set_min_width(ui.available_width());
                     changed |= crate::theme::section_with_state(ui, Section::Rule, &heading, open, |ui| {
                         let Some(filter) = filter else {
-                            ui.label(text(Type::Caption, tr!("Uses source settings")));
+                            ui.caption(text(Type::Caption, tr!("Uses source settings")));
                             return false;
                         };
                         let mut values = filter.clone();
                         let edited = if let Filter::Blur { blur_x, blur_y, .. } = &mut values {
-                            ui.horizontal_wrapped(|ui| {
+                            let (bx, by) = ui.horizontal_wrapped(|ui| {
                                 crate::panels::filter_blur_fields(ui, &label, blur_x, blur_y)
-                            }).inner && blur_x.is_finite() && blur_y.is_finite()
+                            }).inner;
+                            (bx.changed() || by.changed()) && blur_x.is_finite() && blur_y.is_finite()
                         } else {
-                            let mut edit = None;
+                            let mut edit = crate::panels::FilterEdit::default();
                             let read_only = !entry.enabled && matches!(values, Filter::AdjustColor { .. });
                             let mut rows = |ui: &mut Ui| {
                                 crate::panels::effect_filter_rows(ui, crate::panels::FilterRows::Array, &label, &mut values, &mut edit)
@@ -1875,7 +1879,7 @@ fn filter_stops(ui: &mut Ui, source: &[FilterEntry], filters: &mut [Filter], ope
                             if let Some(popup) = popup {
                                 *gesture = Some(EditGesture::Picker(ui.ctx().viewport_id(), popup));
                             }
-                            edit.is_some()
+                            edit.label.is_some()
                         };
                         if edited { *filter = values.sanitized(); }
                         edited
@@ -1905,8 +1909,8 @@ fn colour_stop(ui: &mut Ui, stop: &mut ArrayPropertyStop, gesture: &mut Option<E
                 let (mul, add) = form_row(ui, FORM_LABEL_DOCK, label, |ui| {
                     crate::panels::advanced_colour_fields(ui, &mut mv, &mut ov, mul_name, off_name)
                 });
-                if mul && mv.is_finite() { *multiplier = mv / 100.0; }
-                if add && ov.is_finite() { transform.add[i] = ov / 255.0; }
+                if mul.changed() && mv.is_finite() { *multiplier = mv / 100.0; }
+                if add.changed() && ov.is_finite() { transform.add[i] = ov / 255.0; }
             }
             return before != (stop.color, stop.alpha);
         }
@@ -1921,7 +1925,7 @@ fn colour_stop(ui: &mut Ui, stop: &mut ArrayPropertyStop, gesture: &mut Option<E
                     *color = Rgba::hex(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]));
                     *gesture = Some(EditGesture::Picker(ui.ctx().viewport_id(), crate::colour::swatch_popup_id(response.id)));
                 }
-                ui.label(text(Type::Data, crate::panels::hex(rgb)));
+                ui.caption(text(Type::Data, crate::panels::hex(rgb)));
             });
             colour_percent(ui, tr!("Tint amount"), amount, 0.0..=100.0);
         }
@@ -1941,13 +1945,13 @@ fn colour_percent(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::Ra
 
 fn transform_stop(ui: &mut Ui, stop: &mut ArrayPropertyStop, scale_lock: &mut bool) -> bool {
     let mut changed = with_type(ui, Type::Data, |ui| ui.horizontal_wrapped(|ui| {
-        ui.label(text(Type::Label, tr!("Scale")));
+        ui.caption(text(Type::Label, tr!("Scale")));
         let [mut x, mut y] = stop.scale.map(|value| value * 100.0);
         let old = (x, y);
         let limit = 100.0 * ArrayPropertyStop::SCALE_LIMIT;
         let value = |ui: &mut Ui, value: &mut f32, axis: &str, name: &str| {
-            ui.add(egui::DragValue::new(value).range(-limit..=limit).clamp_existing_to_range(false)
-                .prefix(axis).suffix(" %").speed(0.5).max_decimals(1)).named(name).changed()
+            ui.add(crate::interface::Number::new(value).range(-limit..=limit)
+                .prefix(axis).suffix(" %").speed(0.5).max_decimals(1).name(name)).changed()
         };
         let x_changed = value(ui, &mut x, "X ", tr!("Scale X"));
         let y_changed = value(ui, &mut y, "Y ", tr!("Scale Y"));
@@ -2004,7 +2008,7 @@ fn coordinates(ui: &mut Ui, label: &str, [x_name, y_name]: [&str; 2], [x, y]: &m
         let mut changed = false;
         for (value, axis, name) in [(x, "X ", x_name), (y, "Y ", y_name)] {
             changed |= with_type(ui, Type::Data, |ui| {
-                ui.add(egui::DragValue::new(value).range(-100_000.0..=100_000.0).clamp_existing_to_range(false)
+                ui.add(crate::interface::Number::new(value).range(-100_000.0..=100_000.0)
                     .prefix(axis).suffix(suffix).max_decimals(1))
             }).named(name).changed();
         }
@@ -2014,12 +2018,11 @@ fn coordinates(ui: &mut Ui, label: &str, [x_name, y_name]: [&str; 2], [x, y]: &m
 
 fn field(ui: &mut Ui, label: &str, value: &mut f32, suffix: &str, range: std::ops::RangeInclusive<f32>) -> bool {
     ui.horizontal_wrapped(|ui| {
-        ui.label(text(Type::Label, label));
+        ui.caption(text(Type::Label, label));
         with_type(ui, Type::Data, |ui| {
             ui.add(
-                egui::DragValue::new(value)
+                crate::interface::Number::new(value)
                     .range(range)
-                    .clamp_existing_to_range(false)
                     .suffix(suffix)
                     .speed(1.0)
                     .max_decimals(1),
@@ -2296,6 +2299,18 @@ mod tests {
             app.array_panel.request_commit(&mut app.s, false);
             assert_eq!(app.array_panel.timeline_config.as_ref().unwrap().frames, 61);
         }
+    }
+
+    #[test]
+    fn array_preview_exposes_no_unnamed_interactive_stage_node() {
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        assert!(app.s.array_preview_active());
+        let all = nodes(&ctx, &mut app);
+        let unnamed: Vec<_> =
+            all.iter().filter(|(_, n)| n.role() == Role::Unknown && (n.supports_action(Action::Click) || n.supports_action(Action::Focus))).collect();
+        assert!(unnamed.is_empty(), "interactive nodes without a role: {unnamed:?}");
+        assert!(all.iter().any(|(_, n)| n.role() == Role::Canvas && n.label() == Some("Array placement handles")));
     }
 
     #[test]
@@ -5504,5 +5519,49 @@ mod tests {
         assert!(app.s.doc == doc && app.s.selection == selection && !app.s.in_gesture());
         assert_eq!(app.s.history_len(), steps);
         assert_eq!(app.array_panel.mode(), None);
+    }
+
+    #[test]
+    fn single_escape_cancels_array_preview_after_clicking_error_text() {
+        let (mut app, ctx) = linear_app();
+        let (doc, selection, steps) = (app.s.doc.clone(), app.s.selection.clone(), app.s.history_len());
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        assert!(app.s.array_preview_active());
+        let err = "Array preview diagnostic text";
+        app.array_panel.error = Some(err.into());
+
+        // Draw tall enough that the bottom error text is visible without scrolling.
+        let tall = |app: &mut App, events: Vec<Event>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1400.0))),
+                events,
+                ..Default::default()
+            };
+            <App as eframe::App>::raw_input_hook(app, &ctx, &mut input);
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        tall(&mut app, vec![]);
+        let shown = tall(&mut app, vec![]);
+        let err_node = shown
+            .iter()
+            .find(|(_, n)| !n.is_hidden() && n.role() == Role::Label && n.value() == Some(err))
+            .map(|(_, n)| n.clone())
+            .expect("Array error text");
+        let rect = err_node.bounds().unwrap();
+        let pos = egui::pos2(((rect.x0 + rect.x1) / 2.0) as f32, ((rect.y0 + rect.y1) / 2.0) as f32);
+        tall(&mut app, vec![Event::PointerMoved(pos)]);
+        tall(&mut app, vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        tall(&mut app, vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        tall(&mut app, vec![]);
+        assert!(ctx.text_edit_focused(), "clicked error text holds read-only focus");
+        assert!(!crate::interface::editing_text(&ctx), "error text does not count as an editable field");
+
+        // One Escape press cancels the preview immediately.
+        tall(&mut app, vec![key(Key::Escape, true), key(Key::Escape, false)]);
+        assert!(!app.s.array_preview_active(), "single Escape cancelled Array preview");
+        assert!(app.s.doc == doc && app.s.selection == selection && !app.s.in_gesture());
+        assert_eq!(app.s.history_len(), steps);
     }
 }

@@ -1,6 +1,7 @@
 //! Modal and floating dialogs: destructive-action confirmation (ADR 0004), the unsaved-changes
 //! guard on close, the command palette (Ctrl+K) and the keyboard-shortcut sheet (F1).
 
+use crate::interface::EditorUi as _;
 use crate::app::{App, Tool};
 use crate::prefs::{FontChoice, RenderMode, StageRenderer};
 use crate::theme::{T, Type, text, with_type};
@@ -24,6 +25,36 @@ pub struct Palette {
     pub selected: usize,
     /// What F1 opens the guide at: the chosen entry (ADR 0096), as of the last frame.
     pub help: Option<crate::context_help::Subject>,
+    /// Whether the field currently holds the keyboard, so focus is requested again only if it is
+    /// lost (asking every frame would pull Craft's focus off the field's own edit and drop typed text).
+    pub focused: bool,
+    /// This pass's raw input had a plain Return followed by text before its release
+    /// ([`return_carries_text`]), set by the app's raw input hook.
+    pub typed_return: bool,
+    /// The query input's widget id, so focus loss settled at the end of a pass is seen on the
+    /// very next pass before the field is built.
+    pub field_id: Option<egui::Id>,
+}
+
+/// Whether a plain Return press is followed by text before its release, another
+/// press, a clipboard event or an input method event. Craft's key batch gives such
+/// text to the press (ui-contract `runtime/keys/input.rs`, `LastPress`), so the
+/// focused field takes the Return as typing and no submit is left. Return types no
+/// text of its own (egui's `Event::Text` contract: Return sends only `Key::Enter`),
+/// so the text is the next typing and the Return is still a Return.
+pub fn return_carries_text(events: &[egui::Event]) -> bool {
+    let mut after_return = false;
+    for event in events {
+        match event {
+            egui::Event::Key { key, pressed, modifiers, .. } => {
+                after_return = *pressed && *key == Key::Enter && modifiers.is_none();
+            }
+            egui::Event::Text(_) if after_return => return true,
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::Ime(_) => after_return = false,
+            _ => {}
+        }
+    }
+    false
 }
 
 pub fn show_all(app: &mut App, ctx: &egui::Context) {
@@ -37,8 +68,8 @@ pub fn show_all(app: &mut App, ctx: &egui::Context) {
     shortcut_sheet(app, ctx);
 }
 
-fn danger_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(text(Type::Body, label).color(T.on_fill).strong()).fill(T.danger).min_size(egui::vec2(120.0, crate::theme::TARGET + 4.0))
+fn danger_button(label: &str) -> crate::interface::Action {
+    crate::interface::Action::new(text(Type::Body, label).color(T.on_fill).strong()).fill(T.danger).min_size(egui::vec2(120.0, crate::theme::TARGET + 4.0))
 }
 
 fn confirm_modal(app: &mut App, ctx: &egui::Context) {
@@ -49,18 +80,18 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
         ui.set_width(420.0);
         ui.add_space(4.0);
         // The engine's English, translated when a catalog has that exact text.
-        ui.label(text(Type::Title, crate::i18n::t_dyn(&p.conf.title)));
+        ui.caption(text(Type::Title, crate::i18n::t_dyn(&p.conf.title)));
         ui.add_space(6.0);
-        ui.label(text(Type::Body, crate::i18n::t_dyn(&p.conf.message)).color(T.text_dim));
+        ui.caption(text(Type::Body, crate::i18n::t_dyn(&p.conf.message)).color(T.text_dim));
         ui.add_space(4.0);
         if irreversible {
-            ui.label(text(Type::Caption, tr!("This cannot be undone.")).color(T.error));
+            ui.caption(text(Type::Caption, tr!("This cannot be undone.")).color(T.error));
         } else {
             crate::theme::checkbox(ui, &mut p.dont_ask, text(Type::Caption, tr!("Don't ask again this session")).color(T.text_dim));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
                 decision = Some(false);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -71,7 +102,7 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
         });
         ui.add_space(2.0);
         let hint = if irreversible { tr!("Esc cancels · click the red button to proceed") } else { tr!("Enter confirms · Esc cancels") };
-        ui.label(text(Type::Caption, hint));
+        ui.caption(text(Type::Caption, hint));
     });
     // Irreversible actions are never one keystroke away: Enter does not confirm them.
     let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)));
@@ -115,35 +146,35 @@ fn close_modal(app: &mut App, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("close_guard")).show(ctx, |ui| {
         ui.set_width(440.0);
         if several {
-            ui.label(text(Type::Title, trn!("Save changes to {n} document before closing?", "Save changes to {n} documents before closing?", names.len())));
+            ui.caption(text(Type::Title, trn!("Save changes to {n} document before closing?", "Save changes to {n} documents before closing?", names.len())));
             ui.add_space(6.0);
             // Their own names, as on their tabs (the first few of a long list).
             for n in names.iter().take(8) {
-                ui.label(text(Type::Body, format!("• {n}")));
+                ui.caption(text(Type::Body, format!("• {n}")));
             }
             if names.len() > 8 {
-                ui.label(text(Type::Body, trn!("and {n} more", "and {n} more", names.len() - 8)).color(T.text_dim));
+                ui.caption(text(Type::Body, trn!("and {n} more", "and {n} more", names.len() - 8)).color(T.text_dim));
             }
         } else {
-            ui.label(text(Type::Title, tr!("Save changes to “{name}” before closing?", name = name)));
+            ui.caption(text(Type::Title, tr!("Save changes to “{name}” before closing?", name = name)));
         }
         ui.add_space(6.0);
-        ui.label(text(Type::Body, tr!("If you don't save, your changes since the last save will be lost.")).color(T.text_dim));
+        ui.caption(text(Type::Body, tr!("If you don't save, your changes since the last save will be lost.")).color(T.text_dim));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             if ui.add(danger_button(tr!("Don't Save"))).clicked() {
                 choice = Some(Choice::Discard);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(text(Type::Body, if several { tr!("Save All") } else { tr!("Save") }).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+                if ui.add(crate::interface::Action::new(text(Type::Body, if several { tr!("Save All") } else { tr!("Save") }).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
                     choice = Some(Choice::Save);
                 }
-                if ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+                if ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
                     choice = Some(Choice::Cancel);
                 }
             });
         });
-        ui.label(text(Type::Caption, tr!("Enter saves · Esc cancels")));
+        ui.caption(text(Type::Caption, tr!("Enter saves · Esc cancels")));
     });
     let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)));
     if esc {
@@ -167,18 +198,18 @@ fn array_quit_modal(app: &mut App, ctx: &egui::Context) {
     let can_apply = crate::array_panel::can_apply_on_quit(app);
     egui::Modal::new(egui::Id::unique("array_quit")).show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.label(text(Type::Title, tr!("Quit during an Array preview?")));
+        ui.caption(text(Type::Title, tr!("Quit during an Array preview?")));
         ui.add_space(6.0);
-        ui.label(text(Type::Body, tr!("Apply the Array to your document or discard the preview before quitting.")).color(T.text_dim));
+        ui.caption(text(Type::Body, tr!("Apply the Array to your document or discard the preview before quitting.")).color(T.text_dim));
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.add(egui::Button::new(tr!("Keep Editing")).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Keep Editing")).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0))).clicked() {
                 keep_editing = true;
             }
             if ui.add(danger_button(tr!("Discard Array and Quit"))).clicked() {
                 apply = Some(false);
             }
-            let button = egui::Button::new(text(Type::Body, tr!("Apply Array and Quit")).strong().color(T.on_fill))
+            let button = crate::interface::Action::new(text(Type::Body, tr!("Apply Array and Quit")).strong().color(T.on_fill))
                 .fill(T.accent).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0));
             if ui.add_enabled(can_apply, button).on_disabled_hover_text(tr!("The current Array preview cannot be applied.")).clicked() {
                 apply = Some(true);
@@ -248,7 +279,7 @@ impl Entry {
 
 /// Commands the palette can run without extra input (everything optional, or prompted).
 fn runnable(c: &CommandSpec) -> bool {
-    if matches!(c.id, "file.open" | "file.recovery_list" | "file.save_as" | "file.import" | "file.import_video" | "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_sprite_sheet" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_png_sequence" | "file.export_svg_sequence" | "modify.convert_to_symbol" | "library.new_symbol" | "layer.rename" | "scene.rename" | "plugin.install" | "data.import_table" | "data.bind") {
+    if matches!(c.id, "file.open" | "file.recovery_list" | "file.save_as" | "file.import" | "file.import_video" | "file.import_image_sequence" | "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_sprite_sheet" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_png_sequence" | "file.export_svg_sequence" | "modify.convert_to_symbol" | "library.new_symbol" | "layer.rename" | "scene.rename" | "plugin.install" | "data.import_table" | "data.bind") {
         return true;
     }
     let inner = c.params.trim().trim_start_matches('{').trim_end_matches('}');
@@ -292,56 +323,98 @@ fn fuzzy(query: &str, text: &str) -> Option<i32> {
 fn palette(app: &mut App, ctx: &egui::Context) {
     let km = &app.keymap;
     let Some(p) = &mut app.palette else { return };
-    let mut all = entries();
-    all.extend(app.s.plugins.list().filter(|p| crate::plugins_ui::is_command(p)).map(|p| Entry::Plugin(p.id().to_string(), crate::plugins_ui::label(p))));
-    // Found by its name in the interface language or in English, whichever matches better.
-    let mut matches: Vec<(i32, Entry, String)> =
-        all.into_iter().filter_map(|e| {
-            let key = e.shortcut(km);
-            let local = fuzzy(&p.query, &format!("{} {key}", e.title(true)));
-            let english = if crate::i18n::code() == crate::i18n::ENGLISH { None } else { fuzzy(&p.query, &format!("{} {key}", e.title(false))) };
-            local.max(english).map(|s| (s, e, key))
-        }).collect();
-    matches.sort_by_key(|m| std::cmp::Reverse(m.0));
-    matches.truncate(14);
-    p.selected = p.selected.min(matches.len().saturating_sub(1));
-    let (up, down, enter, esc) = ctx.input_mut(|i| {
-        (
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, Key::Enter),
-            i.consume_key(egui::Modifiers::NONE, Key::Escape),
-        )
-    });
-    if up {
-        p.selected = p.selected.saturating_sub(1);
-    }
-    if down && p.selected + 1 < matches.len() {
-        p.selected += 1;
-    }
+    let overlay = crate::interface::overlay_open(ctx);
+    let (up, down, enter, esc) = if overlay {
+        (false, false, false, false)
+    } else {
+        ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, Key::Escape),
+            )
+        })
+    };
     let mut run: Option<Entry> = None;
     let mut close = esc;
-    let selected = p.selected;
-    p.help = matches.get(selected).and_then(|(_, e, _)| e.help());
     egui::Area::new(egui::Id::unique("palette")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).fill(T.panel_alt).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(560.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut p.query).hint_text(tr!("Type a command, tool or setting…")).desired_width(f32::INFINITY).font(egui::TextStyle::Heading)).named(tr!("Command palette"));
-            r.request_focus();
+            // A single-line field in the Heading style stands 2 pt taller than a standard control, keeping the command
+            // list below it aligned with the heading field height.
+            let height = ui.spacing().interact_size.y + 2.0;
+            let focused = p.focused && p.field_id.is_some_and(|id| craft::ui::runtime::focus::is_focused(ctx, id));
+            let r = ui.add(
+                crate::interface::Input::new(&mut p.query)
+                    .hint_text(tr!("Type a command, tool or setting…"))
+                    .heading(height)
+                    .name(tr!("Command palette"))
+                    .focus_once(!focused && !overlay),
+            );
+            p.field_id = Some(r.id);
+            p.focused = crate::interface::holds_focus(&r);
+            if (!p.focused && !overlay) || ctx.input(|i| i.pointer.any_pressed()) {
+                ctx.request_repaint();
+            }
+            // A paste and Return may arrive in the same pass. Choose from
+            // the edited query so Enter targets the visible row.
             if r.changed() {
                 p.selected = 0;
             }
+            let mut all = entries();
+            all.extend(
+                app.s
+                    .plugins
+                    .list()
+                    .filter(|p| crate::plugins_ui::is_command(p))
+                    .map(|p| Entry::Plugin(p.id().to_string(), crate::plugins_ui::label(p))),
+            );
+            // Found by its name in the interface language or in English, whichever matches better.
+            let mut matches: Vec<(i32, Entry, String)> = all
+                .into_iter()
+                .filter_map(|e| {
+                    let key = e.shortcut(km);
+                    let local = fuzzy(&p.query, &format!("{} {key}", e.title(true)));
+                    let english =
+                        if crate::i18n::code() == crate::i18n::ENGLISH { None } else { fuzzy(&p.query, &format!("{} {key}", e.title(false))) };
+                    local.max(english).map(|s| (s, e, key))
+                })
+                .collect();
+            matches.sort_by_key(|m| std::cmp::Reverse(m.0));
+            matches.truncate(14);
+            p.selected = p.selected.min(matches.len().saturating_sub(1));
+            if up {
+                p.selected = p.selected.saturating_sub(1);
+            }
+            if down && p.selected + 1 < matches.len() {
+                p.selected += 1;
+            }
+            let selected = p.selected;
+            p.help = matches.get(selected).and_then(|(_, e, _)| e.help());
+            // A key press carrying text stays with the field. The palette is
+            // its default action: take the remaining submit after the edit.
+            let submitted = !overlay
+                && craft::ui::runtime::focus::is_focused(ctx, r.id)
+                && ctx.input(|input| !input.modifiers.any())
+                && craft::ui::runtime::keys::take_submit(ctx);
+            // A Return whose packet carries the next typing reached the field as
+            // typing, so neither egui nor the field's submit has it.
+            let typed_return = !overlay && std::mem::take(&mut p.typed_return) && craft::ui::runtime::focus::is_focused(ctx, r.id);
+            if !overlay && !esc && (enter || submitted || typed_return) {
+                run = matches.get(selected).map(|(_, e, _)| e.clone());
+            }
             ui.add_space(6.0);
             if matches.is_empty() {
-                ui.label(text(Type::Caption, tr!("No matching commands")));
+                ui.caption(text(Type::Caption, tr!("No matching commands")));
             }
             for (i, (_, e, key)) in matches.iter().enumerate() {
                 let sel = i == selected;
                 let resp = ui
                     .horizontal(|ui| {
-                        let lab = ui.selectable_label(sel, e.title(true));
+                        let lab = ui.choice(sel, e.title(true));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(text(Type::Key, crate::platform::shortcut_label(key)));
+                            ui.caption(text(Type::Key, crate::platform::shortcut_label(key)));
                         });
                         lab
                     })
@@ -351,12 +424,9 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 }
             }
             ui.add_space(4.0);
-            ui.label(text(Type::Caption, tr!("Up/Down choose · Enter run · Esc close")));
+            ui.caption(text(Type::Caption, tr!("Up/Down choose · Enter run · Esc close")));
         });
     });
-    if enter {
-        run = matches.get(selected).map(|(_, e, _)| e.clone());
-    }
     if run.is_some() {
         close = true;
     }
@@ -382,23 +452,27 @@ fn font_picker(ui: &mut egui::Ui, id: &str, name: &str, current: &FontChoice, fa
         FontChoice::Bundled => tr!("Default ({font})", font = bundled),
         FontChoice::System(name) => name.clone(),
     };
-    egui::ComboBox::from_id_salt(id).width(260.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
-        if ui.selectable_label(*current == FontChoice::Bundled, text(Type::Body, tr!("Default (bundled: {font})", font = bundled))).clicked() {
+    crate::interface::Picker::new(id)
+        .width(260.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .selected_text(text(Type::Body, shown))
+        .show_ui(ui, |ui| {
+        if ui.choice(*current == FontChoice::Bundled, text(Type::Body, tr!("Default (bundled: {font})", font = bundled))).clicked() {
             picked = Some(FontChoice::Bundled);
         }
-        ui.separator();
+        ui.rule();
         match families {
             None => {
-                ui.label(text(Type::Caption, tr!("Scanning installed fonts…")));
+                ui.caption(text(Type::Caption, tr!("Scanning installed fonts…")));
             }
             Some(list) => {
                 let mut filter: String = ui.ctx().data_mut(|d| d.get_temp(filter_id).unwrap_or_default());
-                ui.add(egui::TextEdit::singleline(&mut filter).hint_text(tr!("Filter fonts…")).desired_width(240.0)).set_name(tr!("Filter fonts"));
+                ui.add(crate::interface::Input::new(&mut filter).hint_text(tr!("Filter fonts…")).desired_width(240.0)).set_name(tr!("Filter fonts"));
                 let f = filter.to_lowercase();
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for fam in list.iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f)) {
                         let on = matches!(current, FontChoice::System(n) if n == fam);
-                        if ui.selectable_label(on, text(Type::Body, fam.as_str())).clicked() {
+                        if ui.choice(on, text(Type::Body, fam.as_str())).clicked() {
                             picked = Some(FontChoice::System(fam.clone()));
                         }
                     }
@@ -418,6 +492,8 @@ fn scale_draft_id() -> egui::Id {
 }
 
 fn preferences(app: &mut App, ctx: &egui::Context) {
+    use craft::ui::choice::{Radio, RadioGroup};
+    use craft::ui::contract::{Bind, Props as _};
     if !app.show_prefs {
         // Closed mid-drag: the release never came, so the next opening shows the real scale.
         ctx.data_mut(|d| d.remove::<f32>(scale_draft_id()));
@@ -467,11 +543,11 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     form_row(ui, LW, tr!("Language"), |ui| {
                         let auto = crate::i18n::AUTO;
                         let current = if p.language == auto { tr!("System language ({name})", name = crate::i18n::system_choice()) } else { crate::i18n::name_of(&p.language).into_owned() };
-                        egui::ComboBox::from_id_salt("pref_language").width(260.0).selected_text(text(Type::Body, current)).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut p.language, auto.to_string(), text(Type::Body, tr!("System language ({name})", name = crate::i18n::system_choice())));
-                            ui.separator();
+                        crate::interface::Picker::new("pref_language").width(260.0).selected_text(text(Type::Body, current)).show_ui(ui, |ui| {
+                            ui.choose(&mut p.language, auto.to_string(), text(Type::Body, tr!("System language ({name})", name = crate::i18n::system_choice())));
+                            ui.rule();
                             for (code, name) in crate::i18n::offered() {
-                                ui.selectable_value(&mut p.language, code.to_string(), text(Type::Body, name));
+                                ui.choose(&mut p.language, code.to_string(), text(Type::Body, name));
                             }
                         })
                         .response
@@ -497,49 +573,60 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                                 }
                             };
                             let mut choice = was.clone();
-                            crate::theme::radio_value(ui, &mut choice, ThemeChoice::System, text(Type::Body, tr!("Follow system")));
-                            // What following would show now, and why (ADR 0064, ADR 0077).
-                            let look = app.system_look;
-                            let says = match (look.high_contrast, look.dark) {
-                                (Some(true), _) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. It does now, so it is high contrast."),
-                                (_, Some(false)) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. Your system is light now."),
-                                (_, Some(true)) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. Your system is dark now."),
-                                (_, None) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. This system doesn't say whether it is light, so it is dark."),
-                            };
-                            form_note(ui, toggle_indent, text(Type::Caption, says));
-                            ui.add_space(2.0);
-                            for (palette, name, tip) in crate::theme::Palette::ALL {
-                                crate::theme::radio_value(ui, &mut choice, ThemeChoice::BuiltIn(palette), text(Type::Body, crate::i18n::t(name)));
-                                form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
+                            crate::interface::radio_group(ui, RadioGroup::new(tr!("Theme"), Bind::bound(&mut choice)), |ui| {
+                                crate::theme::radio(ui, Radio::new(ThemeChoice::System).label(tr!("Follow system")));
+                                // What following would show now, and why (ADR 0064, ADR 0077).
+                                let look = app.system_look;
+                                let says = match (look.high_contrast, look.dark) {
+                                    (Some(true), _) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. It does now, so it is high contrast."),
+                                    (_, Some(false)) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. Your system is light now."),
+                                    (_, Some(true)) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. Your system is dark now."),
+                                    (_, None) => tr!("Light or dark as your system's apps are, and high contrast while it asks for more contrast. This system doesn't say whether it is light, so it is dark."),
+                                };
+                                form_note(ui, toggle_indent, text(Type::Caption, says));
                                 ui.add_space(2.0);
-                            }
-                            // Yours, from the themes folder: the ones that pass their checks can
-                            // be chosen; a refused one says why, naming what is at fault.
-                            for entry in &app.themes.entries {
-                                let file = entry.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                                match &entry.theme {
-                                    Ok(t) => {
-                                        crate::theme::radio_value(ui, &mut choice, ThemeChoice::Mine(entry.id.clone()), text(Type::Body, entry.name()));
-                                        let from = match &t.author {
-                                            Some(author) => tr!("Your theme, by {author}, from {file}.", author = author, file = file),
-                                            None => tr!("Your theme, from {file}.", file = file),
-                                        };
-                                        form_note(ui, toggle_indent, text(Type::Caption, from));
-                                        if let Some(first) = t.notes.first() {
-                                            let low = trn!("Low contrast in {n} place: {pair} is {ratio}:1.", "Low contrast in {n} places, such as {pair}, which is {ratio}:1.", t.notes.len(), pair = first.pair, ratio = format!("{:.1}", first.ratio));
-                                            form_note(ui, toggle_indent, text(Type::Caption, low));
+                                for (palette, name, tip) in crate::theme::Palette::ALL {
+                                    crate::theme::radio(ui, Radio::new(ThemeChoice::BuiltIn(palette)).label(crate::i18n::t(name)));
+                                    form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
+                                    ui.add_space(2.0);
+                                }
+                                // Yours, from the themes folder: the ones that pass their checks can
+                                // be chosen; a refused one says why, naming what is at fault.
+                                for entry in &app.themes.entries {
+                                    let file = entry.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                                    match &entry.theme {
+                                        Ok(t) => {
+                                            let member = crate::theme::radio(ui, Radio::new(ThemeChoice::Mine(entry.id.clone())).label(craft::keymap::mnemonic::literal(entry.name())));
+                                            // The radio owns the accessible name. Keep its
+                                            // caption readable as static text, like a form label.
+                                            use craft::ui::runtime::memory::sub;
+                                            let caption = sub(sub(member.id, "field"), "label");
+                                            ui.ctx().accesskit_node_builder(caption, |node| {
+                                                node.set_value(entry.name());
+                                                node.clear_label();
+                                            });
+                                            let from = match &t.author {
+                                                Some(author) => tr!("Your theme, by {author}, from {file}.", author = author, file = file),
+                                                None => tr!("Your theme, from {file}.", file = file),
+                                            };
+                                            form_note(ui, toggle_indent, text(Type::Caption, from));
+                                            if let Some(first) = t.notes.first() {
+                                                let low = trn!("Low contrast in {n} place: {pair} is {ratio}:1.", "Low contrast in {n} places, such as {pair}, which is {ratio}:1.", t.notes.len(), pair = first.pair, ratio = format!("{:.1}", first.ratio));
+                                                form_note(ui, toggle_indent, text(Type::Caption, low));
+                                            }
+                                        }
+                                        Err(why) => {
+                                            crate::theme::radio(ui, Radio::new(ThemeChoice::Mine(entry.id.clone()))
+                                                .label(craft::keymap::mnemonic::literal(entry.name()))
+                                                .enabled(false)
+                                                )
+                                                .set_name(&tr!("{name} (refused)", name = entry.name()));
+                                            crate::theme::selectable_note(ui, toggle_indent, Type::Caption, tr!("{file} is not used. {why}", file = file, why = why.message()), crate::interface::TextTone::Error);
                                         }
                                     }
-                                    Err(why) => {
-                                        ui.add_enabled_ui(false, |ui| {
-                                            let mut off = false;
-                                            crate::theme::radio_value(ui, &mut off, true, text(Type::Body, entry.name())).set_name(&tr!("{name} (refused)", name = entry.name()));
-                                        });
-                                        form_note(ui, toggle_indent, text(Type::Caption, tr!("{file} is not used. {why}", file = file, why = why.message())).color(T.error));
-                                    }
+                                    ui.add_space(2.0);
                                 }
-                                ui.add_space(2.0);
-                            }
+                            });
                             if app.themes.left_out > 0 {
                                 form_note(ui, toggle_indent, text(Type::Caption, trn!("{n} more theme file in the folder is not listed.", "{n} more theme files in the folder are not listed.", app.themes.left_out)));
                             }
@@ -563,17 +650,17 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             if app.themes_dir.is_some() {
                                 ui.add_space(2.0);
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui.button(text(Type::Body, tr!("Open Themes Folder"))).on_hover_text(tr!("Shows the folder your own themes are kept in.")).clicked() {
+                                    if ui.action(text(Type::Body, tr!("Open Themes Folder"))).on_hover_text(tr!("Shows the folder your own themes are kept in.")).clicked() {
                                         theme_act = Some(ThemeAct::OpenFolder);
                                     }
-                                    if ui.button(text(Type::Body, tr!("Reload"))).on_hover_text(tr!("Reads the themes folder again, so a file you changed shows at once.")).clicked() {
+                                    if ui.action(text(Type::Body, tr!("Reload"))).on_hover_text(tr!("Reads the themes folder again, so a file you changed shows at once.")).clicked() {
                                         theme_act = Some(ThemeAct::Reload);
                                     }
-                                    if ui.button(text(Type::Body, tr!("Export Current Theme"))).on_hover_text(tr!("Writes the look in use to the themes folder as a file to start your own from.")).clicked() {
+                                    if ui.action(text(Type::Body, tr!("Export Current Theme"))).on_hover_text(tr!("Writes the look in use to the themes folder as a file to start your own from.")).clicked() {
                                         theme_act = Some(ThemeAct::Export);
                                     }
                                 });
-                                ui.add(egui::Label::new(text(Type::Caption, tr!("A theme is a small file that names colours for the interface's roles. A theme whose text would be hard to read is not used, and says which colours to change."))).wrap());
+                                crate::interface::caption(ui, (text(Type::Caption, tr!("A theme is a small file that names colours for the interface's roles. A theme whose text would be hard to read is not used, and says which colours to change."))).into(), egui::TextWrapMode::Wrap);
                             }
                         });
                     });
@@ -593,8 +680,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     ui.add_space(4.0);
                     form_row(ui, LW, tr!("Preview"), |ui| {
                         ui.vertical(|ui| {
-                            ui.label(text(Type::Body, tr!("Layer names, menus and dialog text read like this.")));
-                            ui.label(text(Type::Data, tr!("Frame {frame} · {seconds} s · X {x} Y {y} · {keys}", frame = "0042", seconds = "1.75", x = "1280.5", y = "720.0", keys = crate::platform::shortcut_label("Ctrl+Shift+S"))));
+                            ui.caption(text(Type::Body, tr!("Layer names, menus and dialog text read like this.")));
+                            ui.caption(text(Type::Data, tr!("Frame {frame} · {seconds} s · X {x} Y {y} · {keys}", frame = "0042", seconds = "1.75", x = "1280.5", y = "720.0", keys = crate::platform::shortcut_label("Ctrl+Shift+S"))));
                         });
                     });
                     ui.add_space(4.0);
@@ -629,23 +716,27 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
 
                 section(ui, "prefs_stage", Section::Rule, tr!("Stage"), None, |ui| {
                     form_row(ui, LW, tr!("Rendering"), |ui| {
-                        ui.vertical(|ui| {
-                            for (mode, name, tip) in RenderMode::ALL {
-                                crate::theme::radio_value(ui, &mut p.render_mode, mode, text(Type::Body, crate::i18n::t(name)));
-                                form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
-                                ui.add_space(2.0);
-                            }
+                        crate::interface::radio_group(ui, RadioGroup::new(tr!("Rendering"), Bind::bound(&mut p.render_mode)), |ui| {
+                            ui.vertical(|ui| {
+                                for (mode, name, tip) in RenderMode::ALL {
+                                    crate::theme::radio(ui, Radio::new(mode).label(crate::i18n::t(name)));
+                                    form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
+                                    ui.add_space(2.0);
+                                }
+                            });
                         });
                     });
                     if crate::gpu_stage::AVAILABLE {
                         ui.add_space(4.0);
                         form_row(ui, LW, tr!("Renderer"), |ui| {
-                            ui.vertical(|ui| {
-                                for (choice, name, tip) in StageRenderer::ALL {
-                                    crate::theme::radio_value(ui, &mut p.stage_renderer, choice, text(Type::Body, crate::i18n::t(name)));
-                                    form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
-                                    ui.add_space(2.0);
-                                }
+                            crate::interface::radio_group(ui, RadioGroup::new(tr!("Renderer"), Bind::bound(&mut p.stage_renderer)), |ui| {
+                                ui.vertical(|ui| {
+                                    for (choice, name, tip) in StageRenderer::ALL {
+                                        crate::theme::radio(ui, Radio::new(choice).label(crate::i18n::t(name)));
+                                        form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
+                                        ui.add_space(2.0);
+                                    }
+                                });
                             });
                         });
                         use crate::gpu_stage::State;
@@ -658,11 +749,15 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             State::Stopped { why, retry_at: Some(_) } => Some(tr!("The graphics card stopped drawing the stage, so the CPU does for now; AniCraft tries the graphics card again soon. It said: {why}", why = why)),
                             State::Stopped { why, retry_at: None } => Some(tr!("The graphics card stopped drawing the stage, so the CPU does for the rest of this session. It said: {why}", why = why)),
                         };
-                        if crate::gpu_stage::wanted(p.stage_renderer) != p.stage_renderer {
+                        // A safety start (#1166) holds the GPU back for this start only: say so, rather
+                        // than the environment variable, which is named only when it is set.
+                        if crate::gpu_stage::held_back(p.stage_renderer) {
+                            form_note(ui, LW, text(Type::Caption, tr!("The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage.")));
+                        } else if crate::gpu_stage::env_choice().is_some_and(|choice| choice != p.stage_renderer) {
                             form_note(ui, LW, text(Type::Caption, tr!("ANICRAFT_STAGE_RENDERER is set, and it takes precedence over this choice.")));
                         }
                         if let Some(s) = status {
-                            form_note(ui, LW, text(Type::Caption, s));
+                            crate::theme::selectable_note(ui, LW, Type::Caption, s, crate::interface::TextTone::Faint);
                         }
                     }
                     ui.add_space(4.0);
@@ -677,19 +772,21 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     if !backends.is_empty() {
                         ui.add_space(4.0);
                         form_row(ui, LW, tr!("Window graphics"), |ui| {
-                            ui.vertical(|ui| {
-                                for &choice in backends {
-                                    let (name, tip) = choice.describe();
-                                    crate::theme::radio_value(ui, &mut p.window_backend, choice, text(Type::Body, crate::i18n::t(name)));
-                                    form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
-                                    ui.add_space(2.0);
-                                }
+                            crate::interface::radio_group(ui, RadioGroup::new(tr!("Window graphics"), Bind::bound(&mut p.window_backend)), |ui| {
+                                ui.vertical(|ui| {
+                                    for &choice in backends {
+                                        let (name, tip) = choice.describe();
+                                        crate::theme::radio(ui, Radio::new(choice).label(crate::i18n::t(name)));
+                                        form_note(ui, toggle_indent, text(Type::Caption, crate::i18n::t(tip)));
+                                        ui.add_space(2.0);
+                                    }
+                                });
                             });
                         });
                         form_note(ui, LW, text(Type::Caption, tr!("A change takes effect the next time AniCraft starts. If a way doesn't work, AniCraft starts with the next one.")));
                         if let Some(log) = crate::startup::log_path() {
                             form_note(ui, LW, text(Type::Caption, tr!("If AniCraft has trouble starting, this start-up log says why (attach it to a bug report):")));
-                            form_note(ui, LW, text(Type::Path, log.display().to_string()));
+                            crate::theme::selectable_note(ui, LW, Type::Path, log.display().to_string(), crate::interface::TextTone::Normal);
                         }
                     }
                 });
@@ -697,7 +794,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 section(ui, "prefs_timeline", Section::Rule, tr!("Timeline"), None, |ui| {
                     form_row(ui, LW, tr!("Extra start gap"), |ui| {
                         with_type(ui, Type::Data, |ui| {
-                            ui.add(egui::DragValue::new(&mut p.timeline_start_gap).range(crate::prefs::GAP_RANGE).speed(0.5).max_decimals(0).suffix(" pt")).set_name(tr!("Extra start gap"));
+                            ui.add(crate::interface::Number::new(&mut p.timeline_start_gap).range(crate::prefs::GAP_RANGE).speed(0.5).max_decimals(0).suffix(" pt")).set_name(tr!("Extra start gap"));
                         });
                     });
                     form_note(ui, LW, text(Type::Caption, tr!("The timeline always leaves room before frame 1 for the playhead; this adds more. It stays the same at every zoom.")));
@@ -743,7 +840,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                         form_row(ui, LW, tr!("AI agents"), |ui| {
                             ui.vertical(|ui| {
                                 if mcp_flag {
-                                    ui.add(egui::Label::new(text(Type::Body, tr!("The ArtCraft Launcher's switch decides whether AI agents may use AniCraft (Settings › AI agents)."))).wrap());
+                                    crate::interface::caption(ui, (text(Type::Body, tr!("The ArtCraft Launcher's switch decides whether AI agents may use AniCraft (Settings › AI agents)."))).into(), egui::TextWrapMode::Wrap);
                                 } else {
                                     let mut on = allowed;
                                     crate::theme::checkbox(ui, &mut on, text(Type::Body, tr!("Let AI agents use this window")));
@@ -781,9 +878,9 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     ui.add_enabled_ui(p.autosave, |ui| {
                         form_row(ui, LW, tr!("Every"), |ui| {
                             let shown = crate::prefs::AUTOSAVE_INTERVALS.iter().find(|(s, _)| *s == p.autosave_secs).map_or_else(|| trn!("{n} second", "{n} seconds", p.autosave_secs), |(_, l)| crate::i18n::t(l).to_string());
-                            egui::ComboBox::from_id_salt("pref_autosave_secs").width(160.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
+                            crate::interface::Picker::new("pref_autosave_secs").width(160.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
                                 for (secs, label) in crate::prefs::AUTOSAVE_INTERVALS {
-                                    ui.selectable_value(&mut p.autosave_secs, secs, text(Type::Body, crate::i18n::t(label)));
+                                    ui.choose(&mut p.autosave_secs, secs, text(Type::Body, crate::i18n::t(label)));
                                 }
                             })
                             .response
@@ -791,7 +888,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                         });
                         form_row(ui, LW, tr!("Or after"), |ui| {
                             with_type(ui, Type::Data, |ui| {
-                                ui.add(egui::DragValue::new(&mut p.autosave_edits).range(crate::prefs::AUTOSAVE_EDITS_RANGE).speed(0.5).suffix(format!(" {}", tr!("changes")))).set_name(tr!("Autosave after this many changes"));
+                                ui.add(crate::interface::Number::new(&mut p.autosave_edits).range(crate::prefs::AUTOSAVE_EDITS_RANGE).speed(0.5).suffix(format!(" {}", tr!("changes")))).set_name(tr!("Autosave after this many changes"));
                             });
                         });
                         form_note(ui, LW, text(Type::Caption, tr!("Whichever comes first. 0 changes: by time only. Copies are written in the background, so drawing never waits.")));
@@ -801,10 +898,10 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 section(ui, "prefs_safety", Section::Rule, tr!("Safety"), None, |ui| {
                     form_row(ui, LW, tr!("Confirmations"), |ui| {
                         let n = app.skip_confirm.len();
-                        if ui.add_enabled(n > 0, egui::Button::new(text(Type::Body, tr!("Show all again")))).clicked() {
+                        if ui.add_enabled(n > 0, crate::interface::Action::new(text(Type::Body, tr!("Show all again")))).clicked() {
                             reset_confirms = true;
                         }
-                        ui.label(text(Type::Caption, trn!("{n} silenced this session", "{n} silenced this session", n)));
+                        ui.caption(text(Type::Caption, trn!("{n} silenced this session", "{n} silenced this session", n)));
                     });
                 });
 
@@ -818,8 +915,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 }
 
             });
-            ui.separator();
-            ui.label(text(Type::Caption, tr!("{os} · settings stored in {place}", os = crate::platform::OS.name(), place = crate::platform::settings_place())));
+            ui.rule();
+            ui.selectable_caption(Type::Caption, tr!("{os} · settings stored in {place}", os = crate::platform::OS.name(), place = crate::platform::settings_place()), crate::interface::TextTone::Faint);
         });
     a11y::name_title_bar(&shown, title);
     if reset_confirms {
@@ -847,7 +944,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
         Some(ThemeAct::Export) => app.export_theme(ctx),
         None => {}
     }
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if !crate::interface::any_popup_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         open = false;
     }
     app.show_prefs = open;
@@ -901,8 +998,8 @@ fn licenses(app: &mut App, ctx: &egui::Context) {
         .default_width(680.0)
         .default_height(560.0)
         .show(ctx, |ui| {
-            ui.label(text(Type::Body, tr!("AniCraft is free software: MIT OR Apache-2.0, at your option.")).strong());
-            ui.label(
+            ui.caption(text(Type::Body, tr!("AniCraft is free software: MIT OR Apache-2.0, at your option.")).strong());
+            ui.caption(
                 text(Type::Body, tr!("It is an independent project, not affiliated with or endorsed by Adobe. Bundled fonts and Rust crates keep their own permissive licences, listed below."))
                     .color(T.text_dim),
             );
@@ -910,13 +1007,13 @@ fn licenses(app: &mut App, ctx: &egui::Context) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (title, body) in NOTICES {
                     egui::CollapsingHeader::new(crate::i18n::t(title)).id_salt(("notice", *title)).default_open(*title == "NOTICE").show(ui, |ui| {
-                        ui.add(egui::Label::new(text(Type::Path, *body)).wrap());
+                        crate::interface::selectable_caption(ui, Type::Path, *body, crate::interface::TextTone::Normal, egui::TextWrapMode::Wrap);
                     });
                 }
             });
         });
     a11y::name_title_bar(&shown, title);
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if !crate::interface::any_popup_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         open = false;
     }
     app.show_licenses = open;
@@ -1014,7 +1111,7 @@ pub(crate) const GROUP_ORDER: [&str; 13] = [
 fn name_cell(ui: &mut egui::Ui, label: &str) {
     ui.allocate_ui_with_layout(egui::vec2(240.0, crate::theme::TARGET), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(240.0);
-        ui.add(egui::Label::new(label).truncate());
+        crate::interface::caption(ui, (label).into(), egui::TextWrapMode::Truncate);
     });
 }
 
@@ -1109,39 +1206,39 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
         .default_height(600.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(tr!("Filter by name or key…")).desired_width(ui.available_width() - 120.0)).set_name(tr!("Filter shortcuts"));
-                let reset_all = ui.add_enabled(changed > 0, egui::Button::new(tr!("Reset all…"))).on_hover_text(tr!("Put every shortcut back to the defaults"));
+                ui.add(crate::interface::Input::new(&mut st.filter).hint_text(tr!("Filter by name or key…")).desired_width(ui.available_width() - 120.0)).set_name(tr!("Filter shortcuts"));
+                let reset_all = ui.add_enabled(changed > 0, crate::interface::Action::new(tr!("Reset all…"))).on_hover_text(tr!("Put every shortcut back to the defaults"));
                 if reset_all.clicked() {
                     st.confirm_reset_all = true;
                 }
             });
             // One message line: what is happening, what just happened, or what needs a decision.
             if let Some(cap) = capture {
-                ui.label(text(Type::Label, tr!("Press the new keys for {action}. Esc cancels.", action = action_label(&app.keymap, cap.id))).color(T.accent_text));
+                ui.caption(text(Type::Label, tr!("Press the new keys for {action}. Esc cancels.", action = action_label(&app.keymap, cap.id))).color(T.accent_text));
             } else if st.confirm_reset_all {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::Label, trn!("Reset {n} changed shortcut to the defaults?", "Reset {n} changed shortcuts to the defaults?", changed)));
+                    ui.caption(text(Type::Label, trn!("Reset {n} changed shortcut to the defaults?", "Reset {n} changed shortcuts to the defaults?", changed)));
                     if ui.add(danger_button(tr!("Reset all"))).clicked() {
                         acts.push(SheetAct::ResetAll);
                     }
-                    if ui.button(tr!("Cancel")).clicked() {
+                    if ui.action(tr!("Cancel")).clicked() {
                         acts.push(SheetAct::Dismiss);
                     }
                 });
             } else if let Some((msg, err)) = &st.notice {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::Label, msg.clone()).color(if *err { T.error } else { T.ok }));
+                    ui.selectable_caption(Type::Label, msg.as_str(), if *err { crate::interface::TextTone::Error } else { crate::interface::TextTone::Ok });
                     if let Some((cap, _, _)) = &st.steal {
-                        if ui.button(tr!("Use it for {action}", action = action_label(&app.keymap, cap.id))).clicked() {
+                        if ui.action(tr!("Use it for {action}", action = action_label(&app.keymap, cap.id))).clicked() {
                             acts.push(SheetAct::Steal);
                         }
-                        if ui.button(tr!("Cancel")).clicked() {
+                        if ui.action(tr!("Cancel")).clicked() {
                             acts.push(SheetAct::Dismiss);
                         }
                     }
                 });
             } else {
-                ui.label(text(Type::Caption, tr!("Click a key to change it or + to add one; right-click a key to remove it. Changes save as you go.")));
+                ui.caption(text(Type::Caption, tr!("Click a key to change it or + to add one; right-click a key to remove it. Changes save as you go.")));
             }
             ui.add_space(4.0);
 
@@ -1169,9 +1266,9 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                             for (_, label, keys) in &fixed {
                                 name_cell(ui, crate::i18n::t(label));
                                 ui.horizontal(|ui| {
-                                    ui.label(text(Type::Key, keys.iter().map(|k| fixed_key(k)).collect::<Vec<_>>().join(" · ")).color(T.text_dim));
+                                    ui.caption(text(Type::Key, keys.iter().map(|k| fixed_key(k)).collect::<Vec<_>>().join(" · ")).color(T.text_dim));
                                     ui.add_space(6.0);
-                                    ui.label(text(Type::Caption, tr!("fixed")));
+                                    ui.caption(text(Type::Caption, tr!("fixed")));
                                 });
                                 // An empty cell (an empty label would be an empty, clickable node for screen readers).
                                 ui.allocate_space(egui::Vec2::ZERO);
@@ -1185,34 +1282,34 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                                     for (i, k) in keys.iter().enumerate() {
                                         let recording = capture == Some(KeyCapture { id: a.id, replace: Some(i) });
                                         let chip = if recording {
-                                            egui::Button::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent)
+                                            crate::interface::Action::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent)
                                         } else {
-                                            egui::Button::new(text(Type::Key, key(k)).color(T.text))
+                                            crate::interface::Action::new(text(Type::Key, key(k)).color(T.text))
                                         };
                                         let r = ui.add(chip).named(&tr!("{action} shortcut {key}", action = name, key = key(k))).on_hover_text(tr!("Click to change · right-click to remove"));
                                         if r.clicked() {
                                             acts.push(SheetAct::Capture(KeyCapture { id: a.id, replace: Some(i) }));
                                         }
                                         r.context_menu(|ui| {
-                                            if ui.button(tr!("Change…")).clicked() {
+                                            if ui.action(tr!("Change…")).clicked() {
                                                 acts.push(SheetAct::Capture(KeyCapture { id: a.id, replace: Some(i) }));
                                                 ui.close();
                                             }
-                                            if ui.button(tr!("Remove")).clicked() {
+                                            if ui.action(tr!("Remove")).clicked() {
                                                 acts.push(SheetAct::Remove(a.id, i));
                                                 ui.close();
                                             }
                                         });
                                     }
                                     if capture == Some(KeyCapture { id: a.id, replace: None }) {
-                                        ui.add(egui::Button::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent));
+                                        ui.add(crate::interface::Action::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent));
                                     } else if keys.len() < crate::keymap::MAX_KEYS {
                                         let (tip, a11y_name) = if keys.is_empty() {
                                             (tr!("Add a shortcut"), tr!("Add a shortcut for {action}", action = name))
                                         } else {
                                             (tr!("Add another shortcut"), tr!("Add another shortcut for {action}", action = name))
                                         };
-                                        if ui.add(egui::Button::new("+").min_size(egui::vec2(crate::theme::TARGET, crate::theme::TARGET))).named(&a11y_name).on_hover_text(tip).clicked() {
+                                        if ui.add(crate::interface::Action::new("+").min_size(egui::vec2(crate::theme::TARGET, crate::theme::TARGET))).named(&a11y_name).on_hover_text(tip).clicked() {
                                             acts.push(SheetAct::Capture(KeyCapture { id: a.id, replace: None }));
                                         }
                                     }
@@ -1222,7 +1319,7 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                                     ui.allocate_space(egui::Vec2::ZERO);
                                 } else {
                                     let defaults = if a.defaults.is_empty() { tr!("none").to_string() } else { a.defaults.iter().map(|k| key(k)).collect::<Vec<_>>().join(" · ") };
-                                    if ui.button(tr!("Reset")).named(&tr!("Reset {action}", action = name)).on_hover_text(tr!("Back to the default ({keys})", keys = defaults)).clicked() {
+                                    if ui.action(tr!("Reset")).named(&tr!("Reset {action}", action = name)).on_hover_text(tr!("Back to the default ({keys})", keys = defaults)).clicked() {
                                         acts.push(SheetAct::Reset(a.id));
                                     }
                                 }
@@ -1277,7 +1374,7 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
         }
         app.set_prefs(ctx, p);
     }
-    if app.key_capture.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if app.key_capture.is_none() && !crate::interface::any_popup_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         open = false;
     }
     if !open {
@@ -1287,4 +1384,136 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
     }
     ctx.data_mut(|d| d.insert_temp(state_id, st));
     app.show_shortcuts = open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clicking or right-clicking the Filter fonts field inside Preferences' font picker keeps
+    /// the picker open, and Escape closes EditMenu before closing the picker.
+    #[test]
+    fn font_picker_keeps_popup_open_when_clicking_or_right_clicking_filter_input() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::interface::install(&ctx);
+        crate::theme::apply(&ctx);
+        let families = vec!["Alpha Sans".to_string(), "Beta Mono".to_string()];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let run = |events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let _ = font_picker(ui, "test_font_picker", "Interface font", &FontChoice::Bundled, Some(&families), "Inter");
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let center_of = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str| {
+            let b = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("missing {label:?}"));
+            egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+        let press = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+
+        let nodes = run(vec![]);
+        let picker_pt = center_of(&nodes, "Interface font");
+        run(vec![egui::Event::PointerMoved(picker_pt), press(picker_pt, egui::PointerButton::Primary, true)]);
+        run(vec![press(picker_pt, egui::PointerButton::Primary, false)]);
+        let nodes = run(vec![]);
+        assert!(egui::Popup::is_any_open(&ctx), "font picker opened");
+
+        // Clicking Filter fonts keeps the picker open and accepts typing.
+        let filter_pt = center_of(&nodes, "Filter fonts");
+        run(vec![egui::Event::PointerMoved(filter_pt), press(filter_pt, egui::PointerButton::Primary, true)]);
+        run(vec![press(filter_pt, egui::PointerButton::Primary, false)]);
+        run(vec![egui::Event::Text("Beta".into())]);
+        let nodes = run(vec![]);
+        assert!(egui::Popup::is_any_open(&ctx), "clicking Filter fonts kept the font picker open");
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Beta Mono")), "filtered list shows Beta Mono");
+
+        // Right-clicking Filter fonts opens Craft EditMenu and Escape closes only EditMenu.
+        run(vec![egui::Event::PointerMoved(filter_pt), press(filter_pt, egui::PointerButton::Secondary, true)]);
+        run(vec![press(filter_pt, egui::PointerButton::Secondary, false)]);
+        run(vec![]);
+        assert!(crate::interface::overlay_open(&ctx), "EditMenu opened on Filter fonts");
+        assert!(egui::Popup::is_any_open(&ctx), "font picker stayed open when EditMenu opened");
+        run(vec![
+            egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        run(vec![]);
+        assert!(!crate::interface::overlay_open(&ctx), "Escape closed EditMenu");
+        assert!(egui::Popup::is_any_open(&ctx), "Escape on EditMenu kept the font picker open");
+    }
+
+    #[test]
+    fn font_picker_shift_tab_and_tab_leave_filter_input() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::interface::install(&ctx);
+        crate::theme::apply(&ctx);
+        let families = vec!["Alpha Sans".to_string(), "Beta Mono".to_string()];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let run = |events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let _ = font_picker(ui, "test_font_picker_tab", "Interface font", &FontChoice::Bundled, Some(&families), "Inter");
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("a11y tree")
+        };
+        let center_of = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            let b = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| !n.is_hidden() && n.label() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("missing {label:?}"));
+            egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+        let node_id = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| !n.is_hidden() && n.label() == Some(label))
+                .map(|(id, _)| *id)
+                .unwrap_or_else(|| panic!("missing {label:?}"))
+        };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let key_tap = |key, modifiers| {
+            vec![
+                egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
+                egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers },
+            ]
+        };
+
+        let tree = run(vec![]);
+        let picker_pt = center_of(&tree, "Interface font");
+        let _ = run(vec![egui::Event::PointerMoved(picker_pt), press(picker_pt, true)]);
+        let _ = run(vec![press(picker_pt, false)]);
+        let tree = run(vec![]);
+        let default_id = node_id(&tree, "Default (bundled: Inter)");
+        let alpha_id = node_id(&tree, "Alpha Sans");
+        let filter_pt = center_of(&tree, "Filter fonts");
+
+        // Focus Filter fonts, press Shift+Tab -> leaves field onto Default (bundled: Inter).
+        let _ = run(vec![egui::Event::PointerMoved(filter_pt), press(filter_pt, true)]);
+        let _ = run(vec![press(filter_pt, false)]);
+        let _ = run(vec![]);
+        assert!(ctx.text_edit_focused(), "Filter fonts is focused");
+        let _ = run(key_tap(Key::Tab, egui::Modifiers::SHIFT));
+        let tree = run(vec![]);
+        assert_eq!(tree.focus, default_id, "Shift+Tab moved focus from Filter fonts to Default (bundled: Inter)");
+
+        // Refocus Filter fonts, press Tab -> leaves field onto Alpha Sans.
+        let _ = run(vec![egui::Event::PointerMoved(filter_pt), press(filter_pt, true)]);
+        let _ = run(vec![press(filter_pt, false)]);
+        let _ = run(vec![]);
+        assert!(ctx.text_edit_focused(), "Filter fonts refocused");
+        let _ = run(key_tap(Key::Tab, egui::Modifiers::NONE));
+        let tree = run(vec![]);
+        assert_eq!(tree.focus, alpha_id, "Tab moved focus from Filter fonts to Alpha Sans");
+    }
 }

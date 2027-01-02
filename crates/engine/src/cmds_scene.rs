@@ -86,7 +86,7 @@ fn duplicate_scene(s: &mut Session, p: &Value) -> Result<Value> {
     // New layer and element ids; bone ends, layer parenting and motion targets follow them.
     let timeline = anicraft_doc::library::fresh_ids(&src.timeline, &mut || s.doc.alloc_id());
     let name = unused_name(s, &format!("{} copy", src.name));
-    s.doc.scenes.insert(i + 1, Arc::new(Scene { name, timeline, guides: src.guides.clone() }));
+    s.doc.scenes.insert(i + 1, Arc::new(Scene { name, timeline, guides: src.guides.clone(), uid: anicraft_doc::next_scene_uid() }));
     open_scene(s, i + 1);
     Ok(scene_json(s))
 }

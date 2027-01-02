@@ -687,7 +687,12 @@ impl PublishProfile {
         if !matches!(self.audio.bits, 16 | 24 | 32) {
             self.audio.bits = 16;
         }
+        let max_movie_frame = crate::MAX_FRAME.saturating_add(1).saturating_mul(crate::MAX_SCENES as u32).saturating_sub(1);
+        self.png.frame = self.png.frame.min(max_movie_frame);
+        self.svg.frame = self.svg.frame.min(max_movie_frame);
         for r in [&mut self.gif.range, &mut self.apng.range, &mut self.webp.range, &mut self.video.range, &mut self.lottie.range, &mut self.sprite_sheet.range, &mut self.png_sequence.range, &mut self.audio.range] {
+            r.from = r.from.map(|f| f.min(max_movie_frame));
+            r.to = r.to.map(|f| f.min(max_movie_frame));
             if let (Some(a), Some(b)) = (r.from, r.to)
                 && b < a
             {
@@ -766,6 +771,25 @@ mod tests {
         assert_eq!(p.webp.plays, MAX_PLAYS);
         assert_eq!(p.html.title.chars().count(), MAX_TITLE_CHARS);
         assert_eq!(p.lottie.range, FrameRange { from: Some(2), to: Some(9) });
+    }
+
+    #[test]
+    fn sanitize_limits_corrupt_u32_max_frames_and_keeps_multi_scene_frames() {
+        let max_movie_frame = crate::MAX_FRAME.saturating_add(1).saturating_mul(crate::MAX_SCENES as u32).saturating_sub(1);
+        let mut p = PublishProfile::default();
+        p.png.frame = u32::MAX;
+        p.svg.frame = 110_000;
+        p.gif.range = FrameRange { from: Some(u32::MAX), to: Some(u32::MAX) };
+        p.video.range = FrameRange { from: Some(u32::MAX), to: Some(5) };
+        p.audio.range = FrameRange { from: None, to: Some(u32::MAX) };
+        p.apng.range = FrameRange { from: Some(60_000), to: Some(110_000) };
+        p.sanitize();
+        assert_eq!(p.png.frame, max_movie_frame);
+        assert_eq!(p.svg.frame, 110_000, "multi-scene movie frame past MAX_FRAME is preserved");
+        assert_eq!(p.gif.range, FrameRange { from: Some(max_movie_frame), to: Some(max_movie_frame) });
+        assert_eq!(p.video.range, FrameRange { from: Some(5), to: Some(max_movie_frame) });
+        assert_eq!(p.audio.range, FrameRange { from: None, to: Some(max_movie_frame) });
+        assert_eq!(p.apng.range, FrameRange { from: Some(60_000), to: Some(110_000) });
     }
 
     #[test]

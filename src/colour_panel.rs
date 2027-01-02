@@ -11,6 +11,7 @@
 //! the way that place always has, anything else as `paint.set_fill`, which sets the fill swatch
 //! and the selected fills in one step, so agents and the CLI work the same way.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{T, Type, text, to_color32, with_type};
@@ -154,12 +155,24 @@ pub fn popup_for(ui: &egui::Ui, anchor: &Response, popup: Id, paint: Option<&Pai
     if anchor.clicked() {
         crate::colour::new_session(ui.ctx());
     }
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup);
     let mut edit = None;
     // A click on the stage while this is open picks a colour there (the picker's eyedropper).
-    egui::Popup::menu(anchor).id(popup).close_behavior(crate::colour::close_behavior(ui.ctx())).show(|ui| {
+    let shown = egui::Popup::menu(anchor).id(popup).close_behavior(crate::colour::close_behavior(ui.ctx())).show(|ui| {
         crate::colour::name_popup(ui, tr!("Fill colour picker"));
         edit = fill_picker(ui, popup, paint, bitmaps);
     });
+    if was_open && !egui::Popup::is_id_open(ui.ctx(), popup) {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+    // A tap that reached the stage and closed the popup in one frame still picks, as the stroke's
+    // picker does (`crate::colour::popup_for`). Only a solid fill shows the picker that takes it.
+    if shown.is_none()
+        && let Some(Paint::Solid(c)) = paint
+        && let Some(p) = crate::colour::take_picked(ui.ctx(), popup)
+    {
+        edit = Some(FillEdit::Solid([p[0], p[1], p[2], bytes(*c)[3]]));
+    }
     edit
 }
 
@@ -187,7 +200,7 @@ pub fn fill_picker(ui: &mut egui::Ui, popup: Id, paint: Option<&Paint>, bitmaps:
     ui.horizontal(|ui| {
         for (key, label, tip) in kinds() {
             let usable = key != "bitmap" || !bitmaps.is_empty();
-            let r = ui.add_enabled(usable, egui::Button::selectable(pick == key, label)).named(&tr!("Fill type: {kind}", kind = tip));
+            let r = ui.add_enabled(usable, crate::interface::Action::choice(pick == key, label)).named(&tr!("Fill type: {kind}", kind = tip));
             let r = if usable { r.on_hover_text(tip) } else { r.on_disabled_hover_text(tr!("Import an image into the Library first (File › Import › Import to Library), then fill with it.")) };
             if r.clicked() {
                 pick = key;
@@ -213,7 +226,7 @@ pub fn fill_picker(ui: &mut egui::Ui, popup: Id, paint: Option<&Paint>, bitmaps:
     }
     match paint {
         None => {
-            ui.label(text(Type::Caption, tr!("No fill. Choose a type above to fill again.")));
+            ui.caption(text(Type::Caption, tr!("No fill. Choose a type above to fill again.")));
             None
         }
         Some(Paint::Solid(c)) => {
@@ -226,19 +239,19 @@ pub fn fill_picker(ui: &mut egui::Ui, popup: Id, paint: Option<&Paint>, bitmaps:
             let current = bitmap.0;
             let mut want = current;
             ui.horizontal(|ui| {
-                ui.label(tr!("Bitmap"));
-                egui::ComboBox::from_id_salt(popup.with("fill_bitmap"))
+                ui.caption(tr!("Bitmap"));
+                crate::interface::Picker::new(popup.with("fill_bitmap"))
                     .width(180.0)
                     .selected_text(bitmaps.iter().find(|c| c.0 == current).map_or_else(|| tr!("missing bitmap").to_string(), |c| c.1.clone()))
                     .show_ui(ui, |ui| {
                         for (id, name) in bitmaps {
-                            ui.selectable_value(&mut want, *id, name.as_str());
+                            ui.choose(&mut want, *id, name.as_str());
                         }
                     })
                     .response
                     .set_name(tr!("Fill bitmap"));
             });
-            ui.label(text(Type::Caption, tr!("Scale, turn and skew it with the Gradient Transform tool (F).")));
+            ui.caption(text(Type::Caption, tr!("Scale, turn and skew it with the Gradient Transform tool (F).")));
             (want != current).then(|| FillEdit::Set { label: tr_noop!("Fill"), live: false, params: json!({"type": "bitmap", "bitmap": want}) })
         }
     }
@@ -255,7 +268,7 @@ fn gradient_swatches(ui: &mut egui::Ui, paint: Option<&Paint>) -> Option<FillEdi
         return None;
     }
     let mut out = None;
-    ui.label(text(Type::Caption, tr!("Gradient swatches")));
+    ui.caption(text(Type::Caption, tr!("Gradient swatches")));
     for row in grads.chunks(PER_ROW) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -298,13 +311,13 @@ fn gradient(ui: &mut egui::Ui, popup: Id, stops: &[GradientStop], spread: Spread
     let mut out = None;
     let mut sp = spread;
     ui.horizontal(|ui| {
-        ui.label(tr!("Overflow"));
+        ui.caption(tr!("Overflow"));
         for (s, label, tip) in [
             (Spread::Pad, tr!("Extend"), tr!("Past its ends the gradient keeps its end colours")),
             (Spread::Reflect, tr!("Reflect"), tr!("Past its ends the gradient mirrors back and forth")),
             (Spread::Repeat, tr!("Repeat"), tr!("Past its ends the gradient starts again")),
         ] {
-            ui.selectable_value(&mut sp, s, label).on_hover_text(tip);
+            ui.choose(&mut sp, s, label).on_hover_text(tip);
         }
     });
     if sp != spread {
@@ -317,10 +330,10 @@ fn gradient(ui: &mut egui::Ui, popup: Id, stops: &[GradientStop], spread: Spread
         }
         if let Some(f) = focal {
             ui.add_space(8.0);
-            ui.label(tr!("Focal point"));
+            ui.caption(tr!("Focal point"));
             let mut pct = f * 100.0;
             let lim = MAX_FOCAL * 100.0;
-            let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut pct).suffix(" %").speed(0.5).range(-lim..=lim).max_decimals(0)));
+            let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut pct).suffix(" %").speed(0.5).range(-lim..=lim).max_decimals(0)));
             if r.named(tr!("Focal point")).on_hover_text(tr!("Where the ramp starts, from the centre along the gradient's axis (drag the triangle with the Gradient Transform tool)")).changed() {
                 out = set(tr_noop!("Focal point"), true, json!({"type": kind, "focal": (pct / 100.0).clamp(-MAX_FOCAL, MAX_FOCAL)}));
             }
@@ -567,14 +580,14 @@ fn stop_bar_with<S: TrackStop>(
         ui.add_space(2.0);
         let marker = st.marker(sel);
         let position = |ui: &mut egui::Ui| {
-            ui.label(tr!("Stop {stop} at", stop = sel + 1));
+            ui.caption(tr!("Stop {stop} at", stop = sel + 1));
             let mut pct = st.offset() * 100.0;
-            let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut pct).suffix(" %").speed(0.5).range(0.0..=100.0).max_decimals(0)));
+            let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut pct).suffix(" %").speed(0.5).range(0.0..=100.0).max_decimals(0)));
             if r.named(if array { tr!("Array stop position") } else { tr!("Colour stop position") }).changed() {
                 st.set_offset((pct / 100.0).clamp(0.0, 1.0));
                 changed = Some((if array { tr_noop!("Move array stop") } else { tr_noop!("Move colour stop") }, true));
             }
-            if ui.add_enabled(n > 2, egui::Button::new(tr!("Remove")).small()).named(if array { tr!("Remove array stop") } else { tr!("Remove colour stop") }).on_hover_text(tr!("Remove this stop (or drag it off the bar)")).clicked() {
+            if ui.add_enabled(n > 2, crate::interface::Action::new(tr!("Remove")).small()).named(if array { tr!("Remove array stop") } else { tr!("Remove colour stop") }).on_hover_text(tr!("Remove this stop (or drag it off the bar)")).clicked() {
                 remove = Some(sel);
             }
         };
@@ -984,5 +997,43 @@ mod tests {
             other => panic!("expected radial fill after changing overflow, got {other:?}"),
         }
         assert_eq!(app.s.style.fill_paint().stops().map(<[_]>::len), Some(original.len() + 1), "an option alone carries the stops to the swatch");
+    }
+
+    /// A stage press can close the picker in the same frame that it supplies a colour. Apply it once and preserve alpha.
+    #[test]
+    fn a_stage_pick_that_closes_the_fill_picker_in_one_frame_still_sets_a_solid_fill() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let popup = Id::unique("fill_picker_one_frame");
+        let frame = |ctx: &egui::Context, paint: Option<&Paint>| -> Option<FillEdit> {
+            let mut edit = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let anchor = ui.button("Fill");
+                edit = popup_for(ui, &anchor, popup, paint, &[]);
+            });
+            out.textures_delta.clear();
+            edit
+        };
+        let solid = Paint::Solid(Rgba::new(0.2, 0.4, 0.6, 128.0 / 255.0));
+        frame(&ctx, Some(&solid));
+        egui::Popup::open_id(&ctx, popup);
+        assert_eq!(frame(&ctx, Some(&solid)), None, "showing the picker changes nothing");
+        assert_eq!(crate::colour::picking(&ctx), Some(popup), "the open fill picker is the stage's eyedropper");
+        // The click on the stage closed the popup in the frame the stage sampled the colour.
+        egui::Popup::close_id(&ctx, popup);
+        crate::colour::pick_from_stage(&ctx, popup, [200, 100, 50]);
+        assert_eq!(frame(&ctx, Some(&solid)), Some(FillEdit::Solid([200, 100, 50, 128])), "the fill takes the pick, alpha kept");
+        assert_eq!(frame(&ctx, Some(&solid)), None, "taken once");
+        // No fill: the closed picker leaves it, and the colour does not turn up later.
+        egui::Popup::open_id(&ctx, popup);
+        frame(&ctx, None);
+        egui::Popup::close_id(&ctx, popup);
+        crate::colour::pick_from_stage(&ctx, popup, [1, 2, 3]);
+        assert_eq!(frame(&ctx, None), None, "no fill stays no fill");
+        for _ in 0..3 {
+            frame(&ctx, None);
+        }
+        assert_eq!(frame(&ctx, Some(&solid)), None, "a colour never collected is dropped");
+        assert!(!egui::Popup::is_id_open(&ctx, popup), "nothing reopened the picker");
     }
 }

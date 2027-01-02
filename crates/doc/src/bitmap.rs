@@ -84,6 +84,14 @@ impl Bitmap {
         Bitmap::from_png(id, name, png).ok_or(ImageError::Unreadable)
     }
 
+    /// [`Bitmap::from_image`] for one picture of many (an image sequence): decoded once to show
+    /// that it reads, then only the PNG is kept, as [`Bitmap::from_rgba_stored`] keeps it.
+    pub fn from_image_stored(id: BitmapId, name: impl Into<String>, data: Vec<u8>) -> Result<Bitmap, ImageError> {
+        let png = image_to_png(data)?;
+        let px = decode_png(&png).ok_or(ImageError::Unreadable)?;
+        Ok(Bitmap { id, name: name.into(), width: px.width, height: px.height, png: Arc::new(png), smoothing: true, decoded: Arc::new(OnceLock::new()) })
+    }
+
     /// A bitmap from straight RGBA8 pixels, row by row (a decoded video frame, say). `None`
     /// when the size is empty, over [`MAX_BITMAP_EDGE`] or doesn't match the pixels.
     pub fn from_rgba(id: BitmapId, name: impl Into<String>, width: u32, height: u32, rgba: Vec<u8>) -> Option<Bitmap> {

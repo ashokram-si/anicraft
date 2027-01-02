@@ -1,5 +1,6 @@
 //! Menu bar generated from the engine's command registry, plus a few view-only items.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::platform::{self, Os};
 use crate::theme::{Type, text};
@@ -29,11 +30,11 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) {
                 if ui_item(ui, tr!("About AniCraft"), "", None) {
                     app.show_about = true;
                 }
-                ui.separator();
+                ui.rule();
                 if ui_item(ui, tr!("Settings…"), "Ctrl+,", None) {
                     app.open_prefs();
                 }
-                ui.separator();
+                ui.rule();
                 if ui_item(ui, tr!("Quit AniCraft"), "Ctrl+Q", None) {
                     crate::tabs::quit(app);
                 }
@@ -42,7 +43,9 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) {
         }
         // Windows and Linux: no name before the menus; the window title already shows it.
         for ((top, label), key) in TOP_MENUS.into_iter().zip(&labels).zip(&keys) {
-            let title = if underline { egui::WidgetText::from(crate::theme::access_key_label(label, key.map(|(i, _)| i))) } else { egui::WidgetText::from(label.as_str()) };
+            // Shaping across the access key boundary can change kerning. Keep the
+            // same text runs whether the keyboard indicators are visible or not.
+            let title = crate::theme::access_key_label(label, key.map(|(i, _)| i), underline);
             let r = ui.menu_button(title, |ui| {
                 ui.set_min_width(230.0);
                 // The menu's own area, which egui leaves anonymous: a menu named by its title.
@@ -295,6 +298,16 @@ impl MenuKeys {
         }
     }
 
+    /// Escape on a title reached by Tab releases its focus before the active
+    /// tool or dialog sees the key. An open menu keeps its own Escape handling.
+    pub fn release_title(&self, ctx: &egui::Context) {
+        if !crate::interface::any_popup_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && let At::Top(i) = self.at(ctx)
+        {
+            ctx.memory_mut(|m| m.surrender_focus(self.tops[i]));
+        }
+    }
+
     /// Before the bar draws: the keys that reach it.
     fn before(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
@@ -353,6 +366,16 @@ impl MenuKeys {
                 }
             }
             At::Item(f, layer) => {
+                // A Craft item receives directional intents while it has focus.
+                // The menu bar owns wrapping and moving between top-level menus.
+                use craft::behavior::NavMove;
+                use craft::ui::runtime::keys::{intents_of, settle};
+                let mut intents = intents_of(ctx, Some(f), false);
+                let movement = intents.take_move().map(|(dir, _)| dir);
+                settle(ctx, Some(f), &intents);
+                let pressed = |key| pressed(key) || matches!((key, movement),
+                    (Key::ArrowDown, Some(NavMove::Down)) | (Key::ArrowUp, Some(NavMove::Up)) |
+                    (Key::ArrowLeft, Some(NavMove::Back)) | (Key::ArrowRight, Some(NavMove::Forward)));
                 let items = Self::items(ctx, layer, false);
                 let pos = items.iter().position(|x| *x == f).unwrap_or(0);
                 let n = items.len().max(1);
@@ -548,17 +571,17 @@ fn labeled_item(app: &mut App, ui: &mut egui::Ui, spec: &CommandSpec, label: Str
     // Settings show whether they are on, as check items do.
     let on = checked(app, spec.id);
     let name = label.clone();
-    let label = match on {
-        Some(true) => format!("✔ {label}"),
-        Some(false) => format!("   {label}"),
-        None => label,
+    // Craft's mark column draws the check, as for every check row of a menu (check_item, ui_item).
+    let button = match on {
+        Some(on) => crate::interface::Action::menu_check(on, label),
+        None => crate::interface::Action::new(label),
     };
-    let button = egui::Button::new(label).shortcut_text(text(Type::Key, platform::shortcut_label(app.keymap.primary(spec.id).unwrap_or(""))));
+    let button = button.shortcut_text(text(Type::Key, platform::shortcut_label(app.keymap.primary(spec.id).unwrap_or(""))));
     // What this build can't do stays in its usual place, dimmed, saying why (the web build).
     let missing = platform::unavailable(spec.id);
     let r = ui.add_enabled(enabled(app, spec.id) && missing.is_none(), button);
-    // A setting is a check item to a screen reader too: its name without the tick drawn for
-    // the eye, and whether it is on (every toggling command, not one of them).
+    // A setting is a check item to a screen reader too: its command's name, whether it is on
+    // (every toggling command, not one of them) and its key.
     if let Some(on) = on {
         use egui::accesskit::{Role, Toggled};
         ui.ctx().accesskit_node_builder(r.id, |node| {
@@ -606,8 +629,8 @@ pub fn cmd_item(app: &mut App, ui: &mut egui::Ui, id: &str) {
 /// A check item for state that is not a registry command's own (context menus). `label` is
 /// already in the interface language (`tr!`).
 pub fn check_item(ui: &mut egui::Ui, label: &str, checked: bool, enabled: bool) -> bool {
-    let label = if checked { format!("✔ {label}") } else { format!("   {label}") };
-    let clicked = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+    // Craft's mark column draws the check; the row is a checked menu item named by its plain label.
+    let clicked = ui.add_enabled(enabled, crate::interface::Action::menu_check(checked, label)).clicked();
     if clicked {
         pressed(ui);
         ui.close();
@@ -617,12 +640,12 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, checked: bool, enabled: bool) 
 
 /// A view item (not a registry command); `label` is already translated.
 fn ui_item(ui: &mut egui::Ui, label: &str, shortcut: &str, checked: Option<bool>) -> bool {
-    let label_text = match checked {
-        Some(true) => format!("✔ {label}"),
-        Some(false) => format!("   {label}"),
-        None => label.to_string(),
+    // A setting's row is a checked menu item named by its plain label; Craft's mark column draws the check.
+    let action = match checked {
+        Some(on) => crate::interface::Action::menu_check(on, label),
+        None => crate::interface::Action::new(label),
     };
-    let clicked = ui.add(egui::Button::new(label_text).shortcut_text(text(Type::Key, platform::shortcut_label(shortcut)))).clicked();
+    let clicked = ui.add(action.shortcut_text(text(Type::Key, platform::shortcut_label(shortcut)))).clicked();
     if clicked {
         pressed(ui);
         ui.close();
@@ -695,19 +718,19 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
         // Windows / Linux conventions; on macOS these live in the AniCraft (application) menu.
         // A web page is closed with its tab.
         "File" if platform::OS != Os::Mac && !platform::WEB => {
-            ui.separator();
+            ui.rule();
             if ui_item(ui, tr!("Exit"), "Ctrl+Q", None) {
                 crate::tabs::quit(app);
             }
         }
         "Edit" => {
             if platform::OS != Os::Mac {
-                ui.separator();
+                ui.rule();
                 if ui_item(ui, tr!("Preferences…"), "Ctrl+U", None) {
                     app.open_prefs();
                 }
             }
-            ui.separator();
+            ui.rule();
             // Next to Preferences, where Animate users look for it (and where the guide points).
             if ui_item(ui, tr!("Keyboard Shortcuts"), "Ctrl+Alt+Shift+K", None) {
                 app.show_shortcuts = true;
@@ -729,7 +752,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
             if ui_item(ui, "100%", "Ctrl+1", None) {
                 app.zoom_about(canvas, center, 1.0 / ppp, ppp);
             }
-            ui.separator();
+            ui.rule();
             if ui_item(ui, tr!("Onion Skin"), app.keymap.primary("view.onion").unwrap_or(""), Some(app.onion.ghosts)) {
                 crate::onion::toggle_ghosts(app);
             }
@@ -754,10 +777,10 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                         let ctx = ui.ctx().clone();
                         app.set_prefs(&ctx, p);
                     }
-                    ui.label(text(Type::Caption, crate::i18n::t(tip)));
+                    ui.caption(text(Type::Caption, crate::i18n::t(tip)));
                 }
                 if crate::gpu_stage::AVAILABLE {
-                    ui.separator();
+                    ui.rule();
                     for (choice, name, tip) in crate::prefs::StageRenderer::ALL {
                         if ui_item(ui, crate::i18n::t(name), "", Some(app.prefs.stage_renderer == choice)) {
                             let mut p = app.prefs.clone();
@@ -765,15 +788,15 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                             let ctx = ui.ctx().clone();
                             app.set_prefs(&ctx, p);
                         }
-                        ui.label(text(Type::Caption, crate::i18n::t(tip)));
+                        ui.caption(text(Type::Caption, crate::i18n::t(tip)));
                     }
                 }
             });
-            ui.separator();
+            ui.rule();
             registry_items(app, ui, top, cmds);
         }
         "Control" => {
-            ui.separator();
+            ui.rule();
             if ui_item(ui, if app.playing { tr!("Stop") } else { tr!("Play") }, "Enter", None) {
                 app.toggle_play();
             }
@@ -781,7 +804,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                 app.looping = !app.looping;
             }
             // Sound while you work (ADR 0095): the listener's settings, kept in the preferences.
-            ui.separator();
+            ui.rule();
             if ui_item(ui, tr!("Mute Sounds"), "", Some(app.prefs.sound_muted)) {
                 app.prefs.sound_muted = !app.prefs.sound_muted;
                 app.save_prefs();
@@ -801,7 +824,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                         app.switch_workspace(&key);
                     }
                 }
-                ui.separator();
+                ui.rule();
                 if ui_item(ui, tr!("Save Workspace…"), "", None) {
                     app.prompt = Some(crate::app::Prompt { title: tr_noop!("Save Workspace"), cmd: "view.save_workspace", key: "name", text: String::new(), focus: true });
                 }
@@ -813,7 +836,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                     app.reset_workspace();
                 }
             });
-            ui.separator();
+            ui.rule();
             // Every panel: ticked while it is in front; choosing one brings it forward, or
             // closes it when it already is.
             for p in crate::dock::Panel::ALL {
@@ -832,13 +855,13 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
             if ui_item(ui, tr!("Brush Library"), "", Some(app.brush_lib.open)) {
                 crate::brush_panel::toggle(app);
             }
-            ui.separator();
+            ui.rule();
             if ui_item(ui, tr!("Onion Skin"), "", Some(app.onion.ghosts)) {
                 crate::onion::toggle_ghosts(app);
             }
-            ui.label(text(Type::Caption, tr!("Drag a panel's tab to dock it on any side, stack it with others or float it")));
+            ui.caption(text(Type::Caption, tr!("Drag a panel's tab to dock it on any side, stack it with others or float it")));
             // The open documents, as in Animate's Window menu: the shown one is ticked.
-            ui.separator();
+            ui.rule();
             if ui_item(ui, tr!("Next Document"), "Ctrl+Tab", None) {
                 crate::tabs::step(app, true);
             }
@@ -864,7 +887,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
             if ui_item(ui, tr!("Search the User Guide"), "", None) {
                 app.open_guide_search();
             }
-            ui.separator();
+            ui.rule();
             #[cfg(not(target_arch = "wasm32"))]
             if ui_item(ui, tr!("Check for Updates…"), "", None) {
                 app.updates.check(ui.ctx());
@@ -872,7 +895,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
             if ui_item(ui, tr!("Command Palette…"), "Ctrl+K", None) {
                 app.palette = Some(crate::dialogs::Palette::default());
             }
-            ui.separator();
+            ui.rule();
             // (The web build has no folders to show.)
             if !platform::WEB && ui_item(ui, tr!("Project Files & Docs…"), "", None) {
                 app.show_files = true;
@@ -883,7 +906,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
             if ui_item(ui, tr!("About AniCraft"), "", None) {
                 app.show_about = true;
             }
-            ui.label(text(Type::Caption, trn!("{n} command is scriptable with anicraft-cli", "{n} commands are scriptable with anicraft-cli", cmds.len())));
+            ui.caption(text(Type::Caption, trn!("{n} command is scriptable with anicraft-cli", "{n} commands are scriptable with anicraft-cli", cmds.len())));
         }
         _ => {}
     }

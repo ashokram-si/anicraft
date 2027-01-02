@@ -5,6 +5,7 @@
 //! workspace, never sits over it as a dialog: the menus keep working, Esc goes back to the
 //! document, and New, Open or a recent file dismisses it once the document is there.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -64,7 +65,7 @@ pub fn open(app: &mut App) {
 
 /// The start screen in the space the workspace normally takes.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !app.modal_open() {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !app.modal_open() && !crate::interface::any_popup_open(ui.ctx()) {
         app.start = None;
         return;
     }
@@ -104,15 +105,15 @@ fn header(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add(egui::Image::new((crate::app::app_mark(ctx).id(), vec2(44.0, 44.0))));
         ui.add_space(8.0);
         ui.vertical(|ui| {
-            ui.label(text(Type::Title, crate::platform::name()));
+            ui.caption(text(Type::Title, crate::platform::name()));
             if crate::platform::stable_services_allowed() {
-                ui.label(text(Type::Caption, tr!("Version {version} · {stage}", version = env!("ANICRAFT_BUILT_VERSION"), stage = crate::i18n::t(crate::app::RELEASE_STAGE))));
+                ui.caption(text(Type::Caption, tr!("Version {version} · {stage}", version = env!("ANICRAFT_BUILT_VERSION"), stage = crate::i18n::t(crate::app::RELEASE_STAGE))));
             } else {
-                ui.label(text(Type::Caption, tr!("Version {version}", version = env!("ANICRAFT_BUILT_VERSION"))));
+                ui.caption(text(Type::Caption, tr!("Version {version}", version = env!("ANICRAFT_BUILT_VERSION"))));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let back = ui.add(egui::Button::new(tr!("Back to the document")).shortcut_text(text(Type::Key, "Esc"))); // i18n-exempt: a key name
+            let back = ui.add(crate::interface::Action::new(tr!("Back to the document")).shortcut_text(text(Type::Key, "Esc"))); // i18n-exempt: a key name
             if back.on_hover_text(tr!("The document that is open stays as it is")).clicked() {
                 app.start = None;
             }
@@ -142,7 +143,7 @@ fn tile(ui: &mut egui::Ui, name: &str, w: u32, h: u32) -> egui::Response {
 }
 
 fn new_column(app: &mut App, ui: &mut egui::Ui) {
-    ui.label(text(Type::Heading, tr!("Create new")));
+    ui.caption(text(Type::Heading, tr!("Create new")));
     ui.add_space(6.0);
     let fps = app.start.as_ref().map_or(24.0, |s| s.fps);
     ui.horizontal_wrapped(|ui| {
@@ -154,28 +155,28 @@ fn new_column(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     ui.add_space(12.0);
-    ui.label(text(Type::Label, tr!("Custom size")));
+    ui.caption(text(Type::Label, tr!("Custom size")));
     let Some(st) = app.start.as_mut() else { return };
     let max = anicraft_engine::doc::MAX_STAGE_EDGE;
     let mut create = false;
     ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut st.width).range(1..=max).suffix(" px")).named(tr!("Custom width")); // i18n-exempt: a unit
-        ui.label(text(Type::Data, "×")); // i18n-exempt: a symbol
-        ui.add(egui::DragValue::new(&mut st.height).range(1..=max).suffix(" px")).named(tr!("Custom height")); // i18n-exempt: a unit
+        ui.add(crate::interface::Number::new(&mut st.width).range(1..=max).suffix(" px").name(tr!("Custom width"))); // i18n-exempt: a unit
+        ui.caption(text(Type::Data, "×")); // i18n-exempt: a symbol
+        ui.add(crate::interface::Number::new(&mut st.height).range(1..=max).suffix(" px").name(tr!("Custom height"))); // i18n-exempt: a unit
         ui.add_space(8.0);
-        egui::ComboBox::from_id_salt("start_fps")
+        crate::interface::Picker::new("start_fps")
             .selected_text(text(Type::Data, tr!("{fps} fps", fps = st.fps)))
             .show_ui(ui, |ui| {
                 for r in RATES {
-                    ui.selectable_value(&mut st.fps, r, text(Type::Data, tr!("{fps} fps", fps = r)));
+                    ui.choose(&mut st.fps, r, text(Type::Data, tr!("{fps} fps", fps = r)));
                 }
             })
             .response
             .set_name(tr!("Frame rate"));
         ui.add_space(8.0);
-        create = ui.add(egui::Button::new(tr!("Create")).min_size(vec2(0.0, TARGET))).clicked();
+        create = ui.add(crate::interface::Action::new(tr!("Create")).min_size(vec2(0.0, TARGET))).clicked();
     });
-    ui.label(text(Type::Caption, tr!("The frame rate is for every new document made here. Change the size later in Modify › Document Settings.")));
+    ui.caption(text(Type::Caption, tr!("The frame rate is for every new document made here. Change the size later in Modify › Document Settings.")));
     let (w, h, f) = (st.width, st.height, st.fps);
     if create {
         app.request("file.new", new_params(w, h, f));
@@ -183,23 +184,23 @@ fn new_column(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn open_column(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
-    ui.label(text(Type::Heading, tr!("Open")));
+    ui.caption(text(Type::Heading, tr!("Open")));
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.add(egui::Button::new(tr!("Open…")).min_size(vec2(0.0, TARGET))).on_hover_text(tr!("An AniCraft document, or an Animate .fla or .xfl")).clicked() {
+        if ui.add(crate::interface::Action::new(tr!("Open…")).min_size(vec2(0.0, TARGET))).on_hover_text(tr!("An AniCraft document, or an Animate .fla or .xfl")).clicked() {
             app.invoke("file.open");
         }
-        if ui.add(egui::Button::new(tr!("Sample animation")).min_size(vec2(0.0, TARGET))).on_hover_text(tr!("A short animation to look at and take apart")).clicked() {
+        if ui.add(crate::interface::Action::new(tr!("Sample animation")).min_size(vec2(0.0, TARGET))).on_hover_text(tr!("A short animation to look at and take apart")).clicked() {
             app.request("file.new_sample", json!({}));
         }
     });
-    ui.label(text(Type::Caption, tr!("Or drop a document anywhere on this window.")));
+    ui.caption(text(Type::Caption, tr!("Or drop a document anywhere on this window.")));
     ui.add_space(14.0);
-    ui.label(text(Type::Heading, tr!("Recent")));
+    ui.caption(text(Type::Heading, tr!("Recent")));
     ui.add_space(6.0);
     let list = crate::recent::entries(app);
     if list.is_empty() {
-        ui.label(text(Type::Caption, tr!("Documents you open or save show here, with a picture of their first frame.")));
+        ui.caption(text(Type::Caption, tr!("Documents you open or save show here, with a picture of their first frame.")));
         return;
     }
     let mut act: Option<(&'static str, serde_json::Value)> = None;
@@ -244,16 +245,20 @@ fn card(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, i: usize, e: &ani
             *act = Some(("file.open_recent", json!({"index": i})));
         }
         let c = if missing { T.text_dim } else { color(Type::Body) };
-        ui.add(egui::Label::new(text(Type::Body, name.clone()).color(c)).truncate());
+        crate::interface::caption(ui, (text(Type::Body, name.clone()).color(c)).into(), egui::TextWrapMode::Truncate);
         ui.horizontal(|ui| {
             let note = if missing { tr!("Missing").to_string() } else if e.pinned { tr!("Pinned").to_string() } else { crate::recent::folder_name(&e.path) };
-            ui.add(egui::Label::new(text(if missing || e.pinned { Type::Caption } else { Type::Path }, note).color(T.text_dim)).truncate());
+            if missing || e.pinned {
+                crate::interface::caption(ui, text(Type::Caption, note).color(T.text_dim).into(), egui::TextWrapMode::Truncate);
+            } else {
+                crate::interface::selectable_caption(ui, Type::Path, note, crate::interface::TextTone::Muted, egui::TextWrapMode::Truncate);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if missing {
-                    if ui.small_button(tr!("Remove")).on_hover_text(tr!("Take it off the list")).clicked() {
+                    if ui.compact_action(tr!("Remove")).on_hover_text(tr!("Take it off the list")).clicked() {
                         *act = Some(("prefs.recent_remove", json!({"index": i})));
                     }
-                } else if ui.small_button(if e.pinned { tr!("Unpin") } else { tr!("Pin") }).on_hover_text(if e.pinned { tr!("Let it move down the list again") } else { tr!("Keep it at the top of the list") }).clicked() {
+                } else if ui.compact_action(if e.pinned { tr!("Unpin") } else { tr!("Pin") }).on_hover_text(if e.pinned { tr!("Let it move down the list again") } else { tr!("Keep it at the top of the list") }).clicked() {
                     *act = Some(("prefs.recent_pin", json!({"index": i})));
                 }
             });
@@ -262,7 +267,7 @@ fn card(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, i: usize, e: &ani
 }
 
 fn footer(app: &mut App, ui: &mut egui::Ui) {
-    ui.separator();
+    ui.rule();
     ui.horizontal(|ui| {
         let mut on = app.prefs.start_screen;
         if crate::theme::checkbox(ui, &mut on, tr!("Show this screen when AniCraft starts")).changed() {
@@ -272,7 +277,7 @@ fn footer(app: &mut App, ui: &mut egui::Ui) {
             app.set_prefs(&ctx, p);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(text(Type::Caption, tr!("File › Start Screen brings it back")));
+            ui.caption(text(Type::Caption, tr!("File › Start Screen brings it back")));
         });
     });
 }

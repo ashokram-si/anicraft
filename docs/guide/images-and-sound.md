@@ -164,6 +164,44 @@ In the Library, select a sound to see its waveform with a play button. Drag it o
 put it on the active layer's keyframe, or use **Place on Timeline**. Deleting a sound that
 keyframes use asks first, and you can undo it.
 
+## Importing an image sequence
+
+A numbered run of pictures (`walk0001.png`, `walk0002.png`, …), such as an animation rendered
+in a 3D program, can come in as frames to draw over.
+
+1. Move the playhead to the frame where the sequence should start.
+2. Choose **File › Import › Import Image Sequence…** (or **File › Import › Import to Stage…**,
+   **Ctrl+R**) and pick any one picture of the run.
+3. AniCraft searches the folder and opens a window showing how many pictures each choice takes,
+   along with the first and last file names:
+   * **Import entire sequence** brings in the whole matching run.
+   * **Import from this image** starts at the picture you picked and takes the rest of the run.
+   * **Import only this image** imports just the single picture you picked.
+   * **Cancel** closes the window without changing the document.
+
+**Only import sequentially numbered images** is on by default: it takes the consecutive block
+around the picture you picked where each number follows the one before (equal numbers with
+different leading zeros, such as `1` and `01`, stay in the block). Turn it off to include
+pictures across gaps in the numbering (such as `10`, `20`, `30`), where AniCraft counts and
+reports how many numbers are missing. When you use **Import to Stage…** on a numbered picture
+that has no other pictures in its run, AniCraft imports that single picture directly without
+asking.
+
+Each picture gets its own keyframe on a new layer named after the sequence, at its own size in
+the middle of the stage, and they are kept in a Library folder. PNG, JPEG, BMP, WebP and GIF
+pictures work (first frame only for animated files).
+
+One import takes at most 2000 pictures, 1 GB of decoded pictures and the room left on the
+timeline; the window warns when a choice is larger than what can be taken, and the rest is left
+out. **Cancel** at the question or while searching or reading leaves the document as it was, and
+the whole import is one undo step.
+
+A script or an agent can use `file.import_image_sequence` with `start` (`"first"`, the default,
+or `"picked"`), `gaps` (`false` by default for consecutive numbers, or `true` to import across
+gaps), `step` (one picture every few frames), or `paths` (the pictures themselves; `start` and
+`gaps` are only valid with `path`). A web browser hands over only the picked file, so use the
+desktop app for this.
+
 ## Importing video
 
 Use video as reference: trace over film (rotoscoping), or keep footage under your drawing to

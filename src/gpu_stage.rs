@@ -23,7 +23,9 @@
 //! closes to open again another way (`gpu_watch`).
 //!
 //! `ANICRAFT_STAGE_RENDERER=gpu|cpu` overrides the preference (also in `--screenshot` runs,
-//! which otherwise use default preferences).
+//! which otherwise use default preferences). After a session froze on a Metal window with the
+//! GPU stage on an AMD card, the next few starts draw the stage on the CPU unless the variable
+//! says `gpu` (#1166, `startup`); the preference is not changed.
 
 use crate::prefs::StageRenderer;
 use anicraft_engine::render_service::{NativeImage, RenderService};
@@ -116,13 +118,34 @@ impl Retry {
 /// Whether this build has the GPU stage at all.
 pub const AVAILABLE: bool = cfg!(gpu_stage);
 
-/// The renderer the user asked for, after the environment override.
+/// The renderer the user asked for, after the environment override and a safety start (#1166).
 pub fn wanted(pref: StageRenderer) -> StageRenderer {
+    choose(pref, env_choice(), crate::startup::safe_start())
+}
+
+/// The renderer `ANICRAFT_STAGE_RENDERER` names, if it names one.
+pub fn env_choice() -> Option<StageRenderer> {
     match std::env::var("ANICRAFT_STAGE_RENDERER").ok().map(|v| v.to_ascii_lowercase()).as_deref() {
-        Some("gpu") => StageRenderer::Gpu,
-        Some("cpu") => StageRenderer::Cpu,
-        _ => pref,
+        Some("gpu") => Some(StageRenderer::Gpu),
+        Some("cpu") => Some(StageRenderer::Cpu),
+        _ => None,
     }
+}
+
+/// The renderer for a start: the environment's choice wins; on a safety start (the last session
+/// froze with the GPU stage, #1166) the GPU is held back to the CPU, and the preference is kept.
+fn choose(pref: StageRenderer, env: Option<StageRenderer>, safe_start: bool) -> StageRenderer {
+    match env {
+        Some(choice) => choice,
+        None if safe_start && pref == StageRenderer::Gpu => StageRenderer::Cpu,
+        None => pref,
+    }
+}
+
+/// Whether the GPU stage is held back for this start (#1166), so the CPU draws it although the
+/// preference is the GPU and no environment variable chooses otherwise.
+pub fn held_back(pref: StageRenderer) -> bool {
+    env_choice().is_none() && crate::startup::safe_start() && pref == StageRenderer::Gpu
 }
 
 // ----- when stage work may be submitted on the window's device (ADR 0105) ----------------------
@@ -713,6 +736,25 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1166: on a safety start the GPU stage is held back to the CPU, but an environment choice
+    /// wins over that, and an ordinary start keeps the preference.
+    #[test]
+    fn a_safety_start_holds_the_gpu_back_unless_the_environment_chooses() {
+        use StageRenderer::{Cpu, Gpu};
+        assert_eq!(choose(Gpu, None, true), Cpu);
+        assert_eq!(choose(Gpu, Some(Gpu), true), Gpu, "ANICRAFT_STAGE_RENDERER=gpu overrides the hold");
+        assert_eq!(choose(Gpu, Some(Cpu), false), Cpu);
+        assert_eq!(choose(Gpu, None, false), Gpu, "an ordinary start keeps the preference");
+        assert_eq!(choose(Cpu, None, true), Cpu);
+    }
+
+    /// #1166: a CPU preference is never held back, whatever kind of start this is: the hold only
+    /// moves a GPU preference to the CPU.
+    #[test]
+    fn a_cpu_choice_is_never_held_back() {
+        assert!(!held_back(StageRenderer::Cpu));
+    }
 
     /// ADR 0105 (#264, #309): stage work on the window's device is submitted while the app's
     /// frame runs, and waits (asking for a frame) while the window may be reconfiguring its

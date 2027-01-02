@@ -8,6 +8,7 @@
 //! ActionScript; ADR 0013 tier 1): the Script view shows and edits it in a monospace editor
 //! with line numbers (`script.set`, typing coalesced into one undo step). Nothing runs it yet.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::icons::Icon;
@@ -78,7 +79,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     let inst = selected_instance(app);
     let input = if inst.is_none() { selected_input(app) } else { None };
     ui.horizontal_wrapped(|ui| {
-        if ui.selectable_label(app.actions.tab == Tab::Frame, tr!("Frame")).on_hover_text(tr!("What runs when the playhead enters a keyframe")).clicked() {
+        if ui.choice(app.actions.tab == Tab::Frame, tr!("Frame")).on_hover_text(tr!("What runs when the playhead enters a keyframe")).clicked() {
             app.actions.tab = Tab::Frame;
         }
         let label = match &inst {
@@ -94,19 +95,19 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 None => tr!("Instance").to_string(),
             },
         };
-        let r = ui.add_enabled(inst.is_some() || input.is_some(), egui::Button::selectable(app.actions.tab == Tab::Instance, label)).on_hover_text(tr!("What the selected button or movie clip does on clicks and the pointer"));
+        let r = ui.add_enabled(inst.is_some() || input.is_some(), crate::interface::Action::choice(app.actions.tab == Tab::Instance, label)).on_hover_text(tr!("What the selected button or movie clip does on clicks and the pointer"));
         let r = r.on_disabled_hover_text(tr!("Select one button or movie clip instance on the stage"));
         if r.clicked() {
             app.actions.tab = Tab::Instance;
         }
     });
-    ui.separator();
+    ui.rule();
     match (app.actions.tab, inst) {
         (Tab::Instance, Some((e, _))) => instance_tab(app, ui, &e),
         (Tab::Instance, None) => match input {
             Some(e) => input_tab(app, ui, &e),
             None => {
-                ui.label(text(Type::Caption, tr!("Select one button or movie clip instance on the stage to give it events (a graphic can't have them: set its symbol's Type in Properties). An input text field has a change event.")));
+                ui.caption(text(Type::Caption, tr!("Select one button or movie clip instance on the stage to give it events (a graphic can't have them: set its symbol's Type in Properties). An input text field has a change event.")));
             }
         },
         (Tab::Frame, _) => frame_tab(app, ui),
@@ -143,15 +144,15 @@ pub fn class_field(ui: &mut egui::Ui, field: &str, current: &str, name: &str, hi
     let id = ui.make_persistent_id(field);
     let mut draft: String = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.to_string());
     let ok = draft.trim().is_empty() || anicraft_engine::doc::actions::valid_class_name(draft.trim());
-    let mut edit = egui::TextEdit::singleline(&mut draft).desired_width(crate::theme::fit(ui, 170.0)).font(font(Type::Path)).hint_text(tr!("none"));
+    let mut edit = crate::interface::Input::new(&mut draft).desired_width(crate::theme::fit(ui, 170.0)).mono().hint_text(tr!("none"));
     if !ok {
-        edit = edit.text_color(T.error);
+        edit = edit.invalid(hint);
     }
     let r = ui.add(edit).named(name).on_hover_text(hint);
-    if r.has_focus() {
+    if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, draft.clone()));
     }
-    if r.lost_focus() {
+    if crate::interface::edit_ended(&r) {
         ui.data_mut(|d| d.remove::<String>(id));
         let v = draft.trim().to_string();
         if v != current {
@@ -188,12 +189,12 @@ fn frame_tab(app: &mut App, ui: &mut egui::Ui) {
     }
     let current = app.actions.symbol.and_then(|id| symbols.iter().find(|(c, _, _)| *c == id)).map_or(scene_name.clone(), |(_, n, k)| kind_name(n, *k));
     form_row(ui, FORM_LABEL_DOCK, tr!("Timeline"), |ui| {
-        egui::ComboBox::from_id_salt("act_timeline").width(crate::theme::fit(ui, 220.0)).selected_text(current).show_ui(ui, |ui| {
-            if ui.selectable_label(app.actions.symbol.is_none(), tr!("{name} (main timeline)", name = scene_name)).clicked() {
+        crate::interface::Picker::new("act_timeline").width(crate::theme::fit(ui, 220.0)).selected_text(current).show_ui(ui, |ui| {
+            if ui.choice(app.actions.symbol.is_none(), tr!("{name} (main timeline)", name = scene_name)).clicked() {
                 app.actions.symbol = None;
             }
             for (id, n, k) in &symbols {
-                if ui.selectable_label(app.actions.symbol == Some(*id), kind_name(n, *k)).clicked() {
+                if ui.choice(app.actions.symbol == Some(*id), kind_name(n, *k)).clicked() {
                     app.actions = State { tab: Tab::Frame, symbol: Some(*id), ..State::default() };
                 }
             }
@@ -211,7 +212,7 @@ fn frame_tab(app: &mut App, ui: &mut egui::Ui) {
     };
     if !t.runs {
         // Graphics, buttons and guides never run frame scripts; a kept one is still shown.
-        ui.label(text(Type::Caption, tr!("Frames here don't run (graphic and button timelines, guide layers); the script is kept with the document.")));
+        ui.caption(text(Type::Caption, tr!("Frames here don't run (graphic and button timelines, guide layers); the script is kept with the document.")));
         script_view(app, ui, &t, source.as_ref());
         return;
     }
@@ -222,7 +223,7 @@ fn frame_tab(app: &mut App, ui: &mut egui::Ui) {
             (Holds::Plugin, tr!("Plug-in"), tr!("An entry point of a frame-script plug-in (WebAssembly)")),
             (Holds::Script, tr!("Script"), tr!("Code in a scripting language (such as an Animate document's ActionScript), kept with the document. ActionScript 3.0 runs when it uses only timeline control, mouse listeners, trace and instance properties")),
         ] {
-            if ui.selectable_label(kind == k, label).on_hover_text(hint).clicked() && kind != k {
+            if ui.choice(kind == k, label).on_hover_text(hint).clicked() && kind != k {
                 to = Some(k);
             }
         }
@@ -238,7 +239,7 @@ fn frame_tab(app: &mut App, ui: &mut egui::Ui) {
             let list = t.script.as_ref().map(|s| s.actions().to_vec()).unwrap_or_default();
             let cx = Choices::new(&doc, &t.timeline, t.main);
             if list.is_empty() {
-                ui.label(text(Type::Caption, tr!("No actions yet. Add one: Stop on a frame holds the movie there; a button's Click can then go on.")));
+                ui.caption(text(Type::Caption, tr!("No actions yet. Add one: Stop on a frame holds the movie there; a button's Click can then go on.")));
             }
             if let Some((new, live)) = edit_list(ui, "frame", &list, &cx) {
                 let mut p = t.base.clone();
@@ -331,8 +332,8 @@ fn script_status(ui: &mut egui::Ui, src: &SourceScript, links: &[anicraft_engine
     let problems = match src.compiled() {
         Ok(c) if links.is_empty() => {
             ui.horizontal_wrapped(|ui| {
-                ui.label(text(Type::Body, tr!("Runs in Test Movie and the HTML canvas export")).color(T.ok));
-                ui.label(text(Type::Data, trn!("{n} step", "{n} steps", c.steps)).color(T.text_dim));
+                ui.caption(text(Type::Body, tr!("Runs in Test Movie and the HTML canvas export")).color(T.ok));
+                ui.caption(text(Type::Data, trn!("{n} step", "{n} steps", c.steps)).color(T.text_dim));
             });
             for n in &c.notes {
                 row(ui, n, T.text_dim);
@@ -342,7 +343,7 @@ fn script_status(ui: &mut egui::Ui, src: &SourceScript, links: &[anicraft_engine
         Ok(_) => links,
         Err(problems) => problems.as_slice(),
     };
-    ui.label(text(Type::Body, trn!("Doesn't run: {n} problem", "Doesn't run: {n} problems", problems.len())).color(T.error));
+    ui.selectable_caption(Type::Body, trn!("Doesn't run: {n} problem", "Doesn't run: {n} problems", problems.len()), crate::interface::TextTone::Error);
     // A few rows tall, so the code stays in view however many there are.
     egui::ScrollArea::vertical().id_salt("act_script_problems").max_height(96.0).auto_shrink([false, true]).show(ui, |ui| {
         for p in problems {
@@ -359,9 +360,9 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     let mut pick = None;
     form_row(ui, FORM_LABEL_DOCK, tr!("Language"), |ui| {
         ui.add_enabled_ui(src.is_some(), |ui| {
-            egui::ComboBox::from_id_salt("act_language").width(crate::theme::fit(ui, 180.0)).selected_text(crate::i18n::t(language.label())).show_ui(ui, |ui| {
+            crate::interface::Picker::new("act_language").width(crate::theme::fit(ui, 180.0)).selected_text(crate::i18n::t(language.label())).show_ui(ui, |ui| {
                 for l in Language::ALL {
-                    if ui.selectable_label(l == language, crate::i18n::t(l.label())).clicked() && l != language {
+                    if ui.choice(l == language, crate::i18n::t(l.label())).clicked() && l != language {
                         pick = Some(l);
                     }
                 }
@@ -370,7 +371,7 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
             .set_name(tr!("Script language"));
         });
         if let Some(s) = src {
-            ui.label(text(Type::Data, trn!("{n} line", "{n} lines", s.lines())).color(T.text_dim));
+            ui.caption(text(Type::Data, trn!("{n} line", "{n} lines", s.lines())).color(T.text_dim));
         }
     });
     if let Some(l) = pick {
@@ -443,14 +444,14 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     }
     match src.map(SourceScript::runs) {
         None => {
-            ui.label(text(Type::Caption, tr!("Kept with the document as written. ActionScript 3.0 that controls the timeline runs in Test Movie and the HTML canvas export.")));
+            ui.caption(text(Type::Caption, tr!("Kept with the document as written. ActionScript 3.0 that controls the timeline runs in Test Movie and the HTML canvas export.")));
         }
         Some(false) => {
-            ui.label(text(Type::Caption, tr!("A script runs only when all of it is in the ActionScript 3.0 subset AniCraft runs: timeline control (stop, play, go to a frame or label), mouse listeners, trace, and setting x, y, alpha, visible, rotation and scale on named instances. Until then it is kept as written and doesn't run.")));
+            ui.caption(text(Type::Caption, tr!("A script runs only when all of it is in the ActionScript 3.0 subset AniCraft runs: timeline control (stop, play, go to a frame or label), mouse listeners, trace, and setting x, y, alpha, visible, rotation and scale on named instances. Until then it is kept as written and doesn't run.")));
         }
         Some(true) => {}
     }
-    if src.is_some() && ui.small_button(tr!("Remove script")).on_hover_text(tr!("Delete this keyframe's script")).clicked() {
+    if src.is_some() && ui.compact_action(tr!("Remove script")).on_hover_text(tr!("Delete this keyframe's script")).clicked() {
         app.run("script.clear", t.base.clone());
         app.status_ok(tr!("Removed the script — {undo} to undo", undo = app.undo_key()));
     }
@@ -465,21 +466,21 @@ fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<Fram
             let layer = tl.layer(app.s.layer)?;
             let frame = app.s.frame;
             form_row(ui, FORM_LABEL_DOCK, tr!("Keyframe"), |ui| {
-                ui.label(text(Type::Data, format!("{}", frame + 1)));
-                ui.label(text(Type::Body, layer.name.as_str()).color(T.text_dim));
+                ui.caption(text(Type::Data, format!("{}", frame + 1)));
+                ui.caption(text(Type::Body, layer.name.as_str()).color(T.text_dim));
             });
             if layer.kind == LayerKind::Folder || (layer.kind == LayerKind::Guide && !layer.keyframe_at(frame).is_some_and(is_kept)) {
-                ui.label(text(Type::Caption, tr!("Folders and guide layers don't run actions. Pick another layer in the timeline.")));
+                ui.caption(text(Type::Caption, tr!("Folders and guide layers don't run actions. Pick another layer in the timeline.")));
                 return None;
             }
             let Some(k) = layer.keyframe_at(frame) else {
                 let key = app.keymap.primary("timeline.insert_blank_keyframe").map(crate::platform::shortcut_label).unwrap_or_default();
-                ui.label(text(Type::Caption, tr!("Frame {frame} is empty on this layer. Add a blank keyframe ({key}) to give it actions.", frame = frame + 1, key = key)));
+                ui.caption(text(Type::Caption, tr!("Frame {frame} is empty on this layer. Add a blank keyframe ({key}) to give it actions.", frame = frame + 1, key = key)));
                 return None;
             };
             if k.start != frame {
                 let key = app.keymap.primary("timeline.insert_keyframe").map(crate::platform::shortcut_label).unwrap_or_default();
-                ui.label(text(Type::Caption, tr!("These run when the playhead enters frame {keyframe} (the keyframe). For frame {frame}, add a keyframe there ({key}).", keyframe = k.start + 1, frame = frame + 1, key = key)));
+                ui.caption(text(Type::Caption, tr!("These run when the playhead enters frame {keyframe} (the keyframe). For frame {frame}, add a keyframe there ({key}).", keyframe = k.start + 1, frame = frame + 1, key = key)));
             }
             let runs = layer.kind != LayerKind::Guide;
             Some(FrameTarget { base: json!({"layer": layer.id.0, "frame": k.start}), script: k.script.clone(), timeline: tl.clone(), main: true, runs, at: (None, layer.id, k.start) })
@@ -494,9 +495,9 @@ fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<Fram
             app.actions.layer = Some(lid);
             let layer = sym.timeline.layer(lid)?;
             form_row(ui, FORM_LABEL_DOCK, tr!("Layer"), |ui| {
-                egui::ComboBox::from_id_salt("act_layer").width(crate::theme::fit(ui, 180.0)).selected_text(layer.name.as_str()).show_ui(ui, |ui| {
+                crate::interface::Picker::new("act_layer").width(crate::theme::fit(ui, 180.0)).selected_text(layer.name.as_str()).show_ui(ui, |ui| {
                     for (id, n) in &layers {
-                        if ui.selectable_label(*id == lid, n.as_str()).clicked() {
+                        if ui.choice(*id == lid, n.as_str()).clicked() {
                             app.actions.layer = Some(*id);
                         }
                     }
@@ -509,10 +510,10 @@ fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<Fram
             let shown = |k: &anicraft_engine::doc::Keyframe| if k.label.is_empty() { format!("{}", k.start + 1) } else { format!("{} “{}”", k.start + 1, k.label) };
             form_row(ui, FORM_LABEL_DOCK, tr!("Keyframe"), |ui| {
                 with_type(ui, Type::Data, |ui| {
-                    egui::ComboBox::from_id_salt("act_key").width(crate::theme::fit(ui, 180.0)).selected_text(shown(k)).show_ui(ui, |ui| {
+                    crate::interface::Picker::new("act_key").width(crate::theme::fit(ui, 180.0)).selected_text(shown(k)).show_ui(ui, |ui| {
                         for kk in &layer.keyframes {
                             let mark = if kk.script.is_some() { " ·a" } else { "" };
-                            if ui.selectable_label(kk.start == k.start, format!("{}{mark}", shown(kk))).clicked() {
+                            if ui.choice(kk.start == k.start, format!("{}{mark}", shown(kk))).clicked() {
                                 app.actions.frame = kk.start;
                             }
                         }
@@ -537,9 +538,9 @@ fn plugin_rows(app: &mut App, ui: &mut egui::Ui, base: &Value, id: &str, entry: 
     let shown = installed.map_or_else(|| id.to_string(), |(_, n, _)| n.clone());
     let mut pick: Option<(String, String)> = None;
     form_row(ui, FORM_LABEL_DOCK, tr!("Plug-in"), |ui| {
-        egui::ComboBox::from_id_salt("act_plugin").width(crate::theme::fit(ui, 220.0)).selected_text(shown).show_ui(ui, |ui| {
+        crate::interface::Picker::new("act_plugin").width(crate::theme::fit(ui, 220.0)).selected_text(shown).show_ui(ui, |ui| {
             for (pid, name, entries) in &all {
-                if ui.selectable_label(pid == id, name.as_str()).on_hover_text(pid.as_str()).clicked() {
+                if ui.choice(pid == id, name.as_str()).on_hover_text(pid.as_str()).clicked() {
                     pick = Some((pid.clone(), entries.first().cloned().unwrap_or_else(|| "main".into())));
                 }
             }
@@ -550,9 +551,9 @@ fn plugin_rows(app: &mut App, ui: &mut egui::Ui, base: &Value, id: &str, entry: 
     let entries = installed.map(|(_, _, e)| e.clone()).unwrap_or_default();
     form_row(ui, FORM_LABEL_DOCK, tr!("Entry"), |ui| {
         with_type(ui, Type::Data, |ui| {
-            egui::ComboBox::from_id_salt("act_entry").width(crate::theme::fit(ui, 160.0)).selected_text(entry).show_ui(ui, |ui| {
+            crate::interface::Picker::new("act_entry").width(crate::theme::fit(ui, 160.0)).selected_text(entry).show_ui(ui, |ui| {
                 for e in &entries {
-                    if ui.selectable_label(e == entry, e.as_str()).clicked() {
+                    if ui.choice(e == entry, e.as_str()).clicked() {
                         pick = Some((id.to_string(), e.clone()));
                     }
                 }
@@ -562,9 +563,9 @@ fn plugin_rows(app: &mut App, ui: &mut egui::Ui, base: &Value, id: &str, entry: 
         });
     });
     if installed.is_none() {
-        ui.label(text(Type::Caption, tr!("“{id}” isn't installed here: Test Movie says so and plays on.", id = id)).color(T.error));
+        ui.selectable_caption(Type::Caption, tr!("“{id}” isn't installed here: Test Movie says so and plays on.", id = id), crate::interface::TextTone::Error);
     }
-    ui.label(text(Type::Caption, tr!("The plug-in runs each time the playhead enters this keyframe, reads where the movie is, and sends actions back. It can't change the document.")));
+    ui.caption(text(Type::Caption, tr!("The plug-in runs each time the playhead enters this keyframe, reads where the movie is, and sends actions back. It can't change the document.")));
     if let Some((pid, e)) = pick {
         set_frame(app, base, json!({"plugin": pid, "entry": e}));
     }
@@ -590,24 +591,24 @@ fn instance_tab(app: &mut App, ui: &mut egui::Ui, e: &Element) {
     let doc = app.s.doc.clone();
     let mut name = e.name.clone();
     form_row(ui, FORM_LABEL_DOCK, tr!("Name"), |ui| {
-        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(crate::theme::fit(ui, 200.0)).hint_text(tr!("instance name"))).named(tr!("Instance name")).changed() {
+        if ui.add(crate::interface::Input::new(&mut name).desired_width(crate::theme::fit(ui, 200.0)).hint_text(tr!("instance name")).name(tr!("Instance name"))).changed() {
             run(app, true, tr_noop!("Instance name"), "instance.set_name", json!({"element": e.id.0, "name": name}));
         }
     });
     if e.name.is_empty() {
-        ui.label(text(Type::Caption, tr!("Name it to address it from actions (letters, digits and _). Its events work without a name.")));
+        ui.caption(text(Type::Caption, tr!("Name it to address it from actions (letters, digits and _). Its events work without a name.")));
     }
     let ElementKind::Symbol { events, .. } = &e.kind else { return };
     let tl = app.s.timeline().clone();
     let cx = Choices::new(&doc, &tl, true);
     ui.add_space(4.0);
-    ui.label(text(Type::Caption, tr!("Its actions run on the timeline it is on: “this” is the main timeline.")));
+    ui.caption(text(Type::Caption, tr!("Its actions run on the timeline it is on: “this” is the main timeline.")));
     for h in events {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(text(Type::Body, event_heading(h.event)).strong()).on_hover_text(crate::i18n::t(h.event.hint()));
+            ui.caption(text(Type::Body, event_heading(h.event)).strong()).on_hover_text(crate::i18n::t(h.event.hint()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button(tr!("Remove event")).clicked() {
+                if ui.compact_action(tr!("Remove event")).clicked() {
                     app.run("actions.clear", json!({"element": e.id.0, "event": h.event.key()}));
                     app.status_ok(event_removed(h.event, &app.undo_key()));
                 }
@@ -620,16 +621,26 @@ fn instance_tab(app: &mut App, ui: &mut egui::Ui, e: &Element) {
     let unused: Vec<ButtonEvent> = ButtonEvent::ALL.into_iter().filter(|ev| !events.iter().any(|h| h.event == *ev)).collect();
     if !unused.is_empty() {
         ui.add_space(6.0);
-        ui.menu_button(tr!("Add event"), |ui| {
-            for ev in unused {
-                if ui.button(crate::i18n::t(ev.label())).on_hover_text(crate::i18n::t(ev.hint())).clicked() {
-                    // A new event starts with the action people want most: go on playing.
-                    let first = Action::Play { target: Target::this() };
-                    app.run("actions.set", json!({"element": e.id.0, "event": ev.key(), "actions": [first]}));
-                    ui.close();
+        use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
+        use craft::ui::menu::{Menu, MenuItem};
+
+        // Escape returns focus to Add event.
+        let add = ui.action(tr!("Add event"));
+        let menu = Menu::new(tr!("Add event")).id(ui.scope_id().with(("anicraft.actions.add_event", e.id.0))).opened_by(&add, Trigger::Press);
+        let shown = crate::interface::menu_scope(ui, |ui| {
+            crate::interface::hang(menu, ui, &add).show(ui, |ui, _| {
+                for ev in &unused {
+                    let item = MenuItem::new(craft::keymap::mnemonic::literal(crate::i18n::t(ev.label()))).show(ui);
+                    item.response.on_hover_text(crate::i18n::t(ev.hint()));
+                    if item.ran {
+                        // A new event starts with the action people want most: go on playing.
+                        let first = Action::Play { target: Target::this() };
+                        app.run("actions.set", json!({"element": e.id.0, "event": ev.key(), "actions": [first]}));
+                    }
                 }
-            }
+            })
         });
+        crate::interface::hung(ui, &add, &shown.output.response);
     }
 }
 
@@ -641,19 +652,19 @@ fn input_tab(app: &mut App, ui: &mut egui::Ui, e: &Element) {
     let doc = app.s.doc.clone();
     let tl = app.s.timeline().clone();
     let cx = Choices::new(&doc, &tl, true);
-    ui.label(text(Type::Caption, tr!("Runs each time the viewer changes the field's text, on the timeline the field is on. Scripts hear the same event with addEventListener(Event.CHANGE, …).")));
+    ui.caption(text(Type::Caption, tr!("Runs each time the viewer changes the field's text, on the timeline the field is on. Scripts hear the same event with addEventListener(Event.CHANGE, …).")));
     ui.add_space(6.0);
     if f.on_change.is_empty() {
-        if ui.button(tr!("Add change event")).on_hover_text(tr!("Do something each time the viewer types in this field")).clicked() {
+        if ui.action(tr!("Add change event")).on_hover_text(tr!("Do something each time the viewer types in this field")).clicked() {
             let first = Action::Play { target: Target::this() };
             app.run("actions.set", json!({"element": e.id.0, "event": "change", "actions": [first]}));
         }
         return;
     }
     ui.horizontal(|ui| {
-        ui.label(text(Type::Body, tr!("On change")).strong()).on_hover_text(tr!("The viewer changed the field's text"));
+        ui.caption(text(Type::Body, tr!("On change")).strong()).on_hover_text(tr!("The viewer changed the field's text"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button(tr!("Remove event")).clicked() {
+            if ui.compact_action(tr!("Remove event")).clicked() {
                 app.run("actions.clear", json!({"element": e.id.0, "event": "change"}));
                 app.status_ok(tr!("Removed the change event — {undo} to undo", undo = app.undo_key()));
             }
@@ -788,14 +799,24 @@ fn edit_list(ui: &mut egui::Ui, scope: &str, list: &[Action], cx: &Choices<'_>) 
     }
     let mut added = None;
     ui.add_space(4.0);
-    ui.menu_button(tr!("Add action"), |ui| {
-        for (op, label) in KINDS {
-            if ui.button(crate::i18n::t(label)).clicked() {
-                added = Action::new(op);
-                ui.close();
-            }
-        }
-    });
+    {
+        use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
+        use craft::ui::menu::{Menu, MenuItem};
+
+        // One Add action per list (every event's, every frame script's): the menu's id is its list's.
+        let add = ui.action(tr!("Add action"));
+        let menu = Menu::new(tr!("Add action")).id(ui.scope_id().with(("anicraft.actions.add_action", scope))).opened_by(&add, Trigger::Press);
+        let shown = crate::interface::menu_scope(ui, |ui| {
+            crate::interface::hang(menu, ui, &add).show(ui, |ui, _| {
+                for (op, label) in KINDS {
+                    if MenuItem::new(craft::keymap::mnemonic::literal(crate::i18n::t(label))).show(ui).ran {
+                        added = Action::new(op);
+                    }
+                }
+            })
+        });
+        crate::interface::hung(ui, &add, &shown.output.response);
+    }
     if let Some(a) = added {
         v.push(a);
         return Some((v, false));
@@ -823,10 +844,10 @@ fn edit_list(ui: &mut egui::Ui, scope: &str, list: &[Action], cx: &Choices<'_>) 
 fn action_row(ui: &mut egui::Ui, i: usize, n: usize, a: &mut Action, cx: &Choices<'_>) -> Option<Change> {
     let mut change = None;
     ui.horizontal(|ui| {
-        ui.label(text(Type::DataSmall, format!("{:>2}", i + 1)).color(T.text_faint));
-        ui.label(text(Type::Body, crate::i18n::t(a.label())).strong());
+        ui.caption(text(Type::DataSmall, format!("{:>2}", i + 1)).color(T.text_faint));
+        ui.caption(text(Type::Body, crate::i18n::t(a.label())).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button(tr!("Remove")).on_hover_text(tr!("Remove this action")).clicked() {
+            if ui.compact_action(tr!("Remove")).on_hover_text(tr!("Remove this action")).clicked() {
                 change = Some(Change::Remove);
             }
             if i + 1 < n && crate::timeline::icon_button(ui, tr!("Move down"), None, Icon::ChevronDown).clicked() {
@@ -848,7 +869,7 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
     if let Some(t) = a.target_mut() {
         form_row(ui, FORM_LABEL_DOCK, tr!("Target"), |ui| {
             let shown = t.to_string();
-            egui::ComboBox::from_id_salt("target").width(crate::theme::fit(ui, 200.0)).selected_text(shown.clone()).show_ui(ui, |ui| {
+            crate::interface::Picker::new("target").width(crate::theme::fit(ui, 200.0)).selected_text(shown.clone()).show_ui(ui, |ui| {
                 let mut opts: Vec<(String, String)> = vec![("".into(), "this".into())];
                 if !main_here {
                     opts.push(("parent".into(), "parent".into()));
@@ -862,7 +883,7 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
                 }
                 for (p, label) in opts {
                     let on = Target::new(p.clone()).to_string() == shown;
-                    if ui.selectable_label(on, label).clicked() && !on {
+                    if ui.choice(on, label).clicked() && !on {
                         *t = Target::new(p);
                         changed = Some(false);
                     }
@@ -879,11 +900,11 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
             let labels = cx.labels(&target);
             form_row(ui, FORM_LABEL_DOCK, tr!("Go to"), |ui| {
                 let is_label = matches!(frame, FrameRef::Label(_));
-                if ui.selectable_label(!is_label, tr!("Frame")).clicked() && is_label {
+                if ui.choice(!is_label, tr!("Frame")).clicked() && is_label {
                     *frame = FrameRef::Number(0);
                     changed = Some(false);
                 }
-                if ui.selectable_label(is_label, tr!("Label")).on_hover_text(tr!("Frame labels survive frames being added or moved")).clicked() && !is_label {
+                if ui.choice(is_label, tr!("Label")).on_hover_text(tr!("Frame labels survive frames being added or moved")).clicked() && !is_label {
                     *frame = FrameRef::Label(labels.first().cloned().unwrap_or_else(|| "label".into()));
                     changed = Some(false);
                 }
@@ -891,18 +912,18 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
                     FrameRef::Number(n) => {
                         let max = resolved.map_or(anicraft_engine::MAX_FRAME, |(tl, _)| tl.frame_count());
                         let mut shown = *n + 1;
-                        if with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut shown).range(1..=max.max(1)).speed(0.2))).named(tr!("Frame number")).changed() {
+                        if with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut shown).range(1..=max.max(1)).speed(0.2))).named(tr!("Frame number")).changed() {
                             *n = shown.saturating_sub(1);
                             changed = Some(true);
                         }
                     }
                     FrameRef::Label(l) => {
-                        egui::ComboBox::from_id_salt("label").width(crate::theme::fit(ui, 140.0)).selected_text(l.as_str()).show_ui(ui, |ui| {
+                        crate::interface::Picker::new("label").width(crate::theme::fit(ui, 140.0)).selected_text(l.as_str()).show_ui(ui, |ui| {
                             if labels.is_empty() {
-                                ui.label(text(Type::Caption, tr!("No frame labels yet: name a keyframe in Properties › Label")));
+                                ui.caption(text(Type::Caption, tr!("No frame labels yet: name a keyframe in Properties › Label")));
                             }
                             for x in &labels {
-                                if ui.selectable_label(x == l, x.as_str()).clicked() && x != l {
+                                if ui.choice(x == l, x.as_str()).clicked() && x != l {
                                     *l = x.clone();
                                     changed = Some(false);
                                 }
@@ -916,13 +937,13 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
             if resolved.is_some_and(|(_, main)| main) && cx.doc.scenes.len() > 1 {
                 form_row(ui, FORM_LABEL_DOCK, tr!("Scene"), |ui| {
                     let shown = scene.clone().unwrap_or_else(|| tr!("This scene").into());
-                    egui::ComboBox::from_id_salt("scene").width(crate::theme::fit(ui, 160.0)).selected_text(shown).show_ui(ui, |ui| {
-                        if ui.selectable_label(scene.is_none(), tr!("This scene")).clicked() && scene.is_some() {
+                    crate::interface::Picker::new("scene").width(crate::theme::fit(ui, 160.0)).selected_text(shown).show_ui(ui, |ui| {
+                        if ui.choice(scene.is_none(), tr!("This scene")).clicked() && scene.is_some() {
                             *scene = None;
                             changed = Some(false);
                         }
                         for s in &cx.doc.scenes {
-                            if ui.selectable_label(scene.as_deref() == Some(s.name.as_str()), s.name.as_str()).clicked() {
+                            if ui.choice(scene.as_deref() == Some(s.name.as_str()), s.name.as_str()).clicked() {
                                 *scene = Some(s.name.clone());
                                 changed = Some(false);
                             }
@@ -935,16 +956,16 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
         }
         Action::Trace { message } => {
             form_row(ui, FORM_LABEL_DOCK, tr!("Message"), |ui| {
-                if ui.add(egui::TextEdit::singleline(message).desired_width(crate::theme::fit(ui, 220.0)).hint_text(tr!("written to Output"))).named(tr!("Trace message")).changed() {
+                if ui.add(crate::interface::Input::new(message).desired_width(crate::theme::fit(ui, 220.0)).hint_text(tr!("written to Output")).name(tr!("Trace message"))).changed() {
                     changed = Some(true);
                 }
             });
         }
         Action::SetProperty { property, value, .. } => {
             form_row(ui, FORM_LABEL_DOCK, tr!("Property"), |ui| {
-                egui::ComboBox::from_id_salt("prop").width(crate::theme::fit(ui, 110.0)).selected_text(crate::i18n::t(property.label())).show_ui(ui, |ui| {
+                crate::interface::Picker::new("prop").width(crate::theme::fit(ui, 110.0)).selected_text(crate::i18n::t(property.label())).show_ui(ui, |ui| {
                     for p in Property::ALL {
-                        if ui.selectable_label(*property == p, crate::i18n::t(p.label())).clicked() && *property != p {
+                        if ui.choice(*property == p, crate::i18n::t(p.label())).clicked() && *property != p {
                             *property = p;
                             *value = match p {
                                 Property::Alpha | Property::Visible | Property::ScaleX | Property::ScaleY => 1.0,
@@ -966,7 +987,7 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
                     }
                     Property::Alpha => {
                         let mut pct = *value * 100.0;
-                        if with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).suffix(" %").speed(0.5).max_decimals(0))).named(tr!("Alpha")).changed() {
+                        if with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut pct).range(0.0..=100.0).suffix(" %").speed(0.5).max_decimals(0))).named(tr!("Alpha")).changed() {
                             *value = pct / 100.0;
                             changed = Some(true);
                         }
@@ -978,7 +999,7 @@ fn fields(ui: &mut egui::Ui, a: &mut Action, cx: &Choices<'_>) -> Option<bool> {
                             Property::X | Property::Y => " px",
                             _ => " ×",
                         };
-                        if with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(value).range(lo..=hi).suffix(suffix).speed(0.5).max_decimals(2))).named(crate::i18n::t(p.label())).changed() {
+                        if with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(value).range(lo..=hi).suffix(suffix).speed(0.5).max_decimals(2))).named(crate::i18n::t(p.label())).changed() {
                             changed = Some(true);
                         }
                     }

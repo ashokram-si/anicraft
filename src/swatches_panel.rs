@@ -9,7 +9,8 @@
 //! swatch files and GIMP palettes, loads the default set or clears it. Every change is a
 //! `swatch.*` command, so it is one undo step and saved with the document.
 
-use crate::a11y::{self, Named};
+use crate::interface::EditorUi as _;
+use crate::a11y;
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::theme::{T, TARGET, Type, text, to_color32};
@@ -43,9 +44,9 @@ impl ColourTarget {
 /// The Stroke / Fill choice, as two toggles.
 pub fn target_toggle(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(tr!("Swatches set the"));
+        ui.caption(tr!("Swatches set the"));
         for (t, label, tip) in [(ColourTarget::Stroke, tr!("Stroke"), tr!("Swatch clicks set the stroke colour (gradients still go to the fill)")), (ColourTarget::Fill, tr!("Fill"), tr!("Swatch clicks set the fill: a colour or a gradient"))] {
-            if ui.selectable_label(app.colour_target == t, label).on_hover_text(tip).clicked() {
+            if ui.choice(app.colour_target == t, label).on_hover_text(tip).clicked() {
                 app.colour_target = t;
             }
         }
@@ -195,10 +196,10 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.add_space(6.0);
         let more = bar_button(ui, tr!("Swatch options: import, export, defaults"), Icon::Ellipsis, true);
-        egui::Popup::menu(&more).id(Id::unique("anicraft.swatches.menu")).show(|ui| menu(app, ui));
+        menu(app, ui, &more);
     });
     let caption = if n == 0 { tr!("No swatches. Add the current colour with +, or load the defaults from the menu.") } else { tr!("Click to apply; drag to move; right-click for more.") };
-    ui.label(text(Type::Caption, caption));
+    ui.caption(text(Type::Caption, caption));
 }
 
 fn delete(app: &mut App, i: usize) {
@@ -208,26 +209,50 @@ fn delete(app: &mut App, i: usize) {
     }
 }
 
-/// The panel menu: files and whole-set actions.
-fn menu(app: &mut App, ui: &mut egui::Ui) {
-    if ui.button(tr!("Add Swatch")).clicked() {
-        add_current(app);
+/// The panel menu: files and whole-set actions. A Craft menu from the panel's More button: the first row takes the
+/// focus when it opens, the arrows, Home and End rove the rows, Escape gives the focus back to More.
+fn menu(app: &mut App, ui: &mut egui::Ui, more: &Response) {
+    use craft::ui::contract::{Entry, Trigger};
+    use craft::ui::menu::Menu;
+
+    #[derive(Clone, PartialEq)]
+    enum Pick {
+        Add,
+        Import,
+        Export,
+        Defaults,
+        Clear,
     }
-    ui.separator();
-    if ui.button(tr!("Import Swatches…")).on_hover_text(tr!("Add the swatches in a swatch file (.json) or a GIMP palette (.gpl)")).clicked() {
-        app.invoke("swatch.import");
-    }
-    if ui.add_enabled(!app.s.doc.swatches.is_empty(), egui::Button::new(tr!("Export Swatches…"))).on_hover_text(tr!("Save these swatches as a swatch file (.json) for other documents")).clicked() {
-        app.invoke("swatch.export");
-    }
-    ui.separator();
-    if ui.button(tr!("Load Default Swatches")).on_hover_text(tr!("Replace these swatches with a new document's set")).clicked() {
-        app.request("swatch.reset", json!({}));
-        app.swatch_sel = None;
-    }
-    if ui.button(tr!("Clear Swatches")).on_hover_text(tr!("Remove every swatch but black and white")).clicked() {
-        app.request("swatch.clear", json!({}));
-        app.swatch_sel = None;
+    let can_export = !app.s.doc.swatches.is_empty();
+    let export = Entry::new(Pick::Export, tr!("Export Swatches…")).enabled(can_export);
+    let export = if can_export { export.description(tr!("Save these swatches as a swatch file (.json) for other documents")) } else { export };
+    let entries = [
+        Entry::new(Pick::Add, tr!("Add Swatch")),
+        Entry::separator(),
+        Entry::new(Pick::Import, tr!("Import Swatches…")).description(tr!("Add the swatches in a swatch file (.json) or a GIMP palette (.gpl)")),
+        export,
+        Entry::separator(),
+        Entry::new(Pick::Defaults, tr!("Load Default Swatches")).description(tr!("Replace these swatches with a new document's set")),
+        Entry::new(Pick::Clear, tr!("Clear Swatches")).description(tr!("Remove every swatch but black and white")),
+    ];
+    let pick = crate::interface::menu_scope(ui, |ui| {
+        crate::interface::hang(Menu::new(tr!("Swatch options: import, export, defaults")).opened_by(more, Trigger::Press), ui, more)
+            .pick(ui, &entries)
+    });
+    crate::interface::hung(ui, more, &pick.response);
+    match pick.picked {
+        Some(Pick::Add) => add_current(app),
+        Some(Pick::Import) => app.invoke("swatch.import"),
+        Some(Pick::Export) => app.invoke("swatch.export"),
+        Some(Pick::Defaults) => {
+            app.request("swatch.reset", json!({}));
+            app.swatch_sel = None;
+        }
+        Some(Pick::Clear) => {
+            app.request("swatch.clear", json!({}));
+            app.swatch_sel = None;
+        }
+        None => {}
     }
 }
 
@@ -320,31 +345,34 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
             ColourTarget::Stroke => tr!("Click to set the stroke"),
         };
         let resp = resp.on_hover_ui(|ui| {
-            ui.label(text(if sw.name.is_empty() { Type::Data } else { Type::Body }, name.clone()));
-            ui.label(text(Type::Caption, tip_target));
+            ui.caption(text(if sw.name.is_empty() { Type::Data } else { Type::Body }, name.clone()));
+            ui.caption(text(Type::Caption, tip_target));
         });
-        resp.context_menu(|ui| {
+        // A click in the name field starts an edit. Menu actions close explicitly below.
+        egui::Popup::context_menu(&resp)
+            .close_behavior(crate::interface::popup_close_behavior(ui.ctx(), egui::PopupCloseBehavior::CloseOnClickOutside))
+            .show(|ui| {
             app.swatch_sel = Some(i);
-            if ui.button(tr!("Apply to Fill")).clicked() {
+            if ui.action(tr!("Apply to Fill")).clicked() {
                 app.run("swatch.apply", json!({"index": i, "target": "fill"}));
                 ui.close();
             }
             let solid = !sw.paint.is_gradient();
-            let r = ui.add_enabled(solid, egui::Button::new(tr!("Apply to Stroke")));
+            let r = ui.add_enabled(solid, crate::interface::Action::new(tr!("Apply to Stroke")));
             if r.on_disabled_hover_text(tr!("Strokes are one colour")).clicked() {
                 app.run("swatch.apply", json!({"index": i, "target": "stroke"}));
                 ui.close();
             }
-            ui.separator();
-            if ui.button(tr!("Duplicate Swatch")).clicked() {
+            ui.rule();
+            if ui.action(tr!("Duplicate Swatch")).clicked() {
                 act = Some(Act::Duplicate(i));
                 ui.close();
             }
-            if ui.button(tr!("Delete Swatch")).clicked() {
+            if ui.action(tr!("Delete Swatch")).clicked() {
                 act = Some(Act::Remove(i));
                 ui.close();
             }
-            ui.separator();
+            ui.rule();
             name_field(app, ui, i, &sw.name);
         });
     }
@@ -388,13 +416,16 @@ fn name_field(app: &mut App, ui: &mut egui::Ui, i: usize, current: &str) {
     let buf_id = Id::unique(("anicraft.swatch.name", i));
     let mut s: String = ui.data(|d| d.get_temp(buf_id)).unwrap_or_else(|| current.to_string());
     ui.horizontal(|ui| {
-        ui.label(tr!("Name"));
-        let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(crate::theme::fit(ui, 140.0)).char_limit(anicraft_engine::doc::swatch::MAX_SWATCH_NAME).hint_text(tr!("no name"))).named(tr!("Swatch name"));
-        if r.lost_focus() {
+        ui.caption(tr!("Name"));
+        let r = ui.add(crate::interface::Input::new(&mut s).desired_width(crate::theme::fit(ui, 140.0)).char_limit(anicraft_engine::doc::swatch::MAX_SWATCH_NAME).hint_text(tr!("no name")).name(tr!("Swatch name")));
+        if crate::interface::edit_ended(&r) {
             if s.trim() != current {
                 app.run("swatch.rename", json!({"index": i, "name": s}));
             }
             ui.data_mut(|d| d.remove::<String>(buf_id));
+            if crate::interface::entered(&r) {
+                ui.close();
+            }
         } else if r.changed() {
             ui.data_mut(|d| d.insert_temp(buf_id, s.clone()));
         }
@@ -436,6 +467,175 @@ mod tests {
         for _ in 0..2 {
             let mut out = ctx.run_ui(screen.clone(), |ui| app.frame(ui));
             out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn clicking_a_swatch_name_keeps_the_editor_open_until_enter() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(PathBuf::from("unused.png")));
+        app.open_panel(Some("swatchpanel"));
+        let frame = |app: &mut App, events| {
+            let screen =
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(screen, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        let click = |app: &mut App, pos, button| {
+            frame(app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
+            }
+            frame(app, vec![]);
+            frame(app, vec![])
+        };
+        for _ in 0..6 {
+            frame(&mut app, vec![]);
+        }
+        let before = app.s.doc.swatches.clone();
+        let steps = app.s.history_len();
+        let i = before.iter().position(|s| s.name == "Saffron").unwrap();
+        let cell = ctx.read_response(Id::unique(("anicraft.swatch", i))).unwrap().rect.center();
+        let menu = click(&mut app, cell, PointerButton::Secondary);
+        let b = menu.nodes.iter().find(|(_, n)| n.label() == Some("Swatch name")).unwrap().1.bounds().unwrap();
+        let pos = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let edit = click(&mut app, pos, PointerButton::Primary);
+        assert!(edit.nodes.iter().any(|(id, n)| *id == edit.focus && n.label() == Some("Swatch name")));
+        let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![press(Key::End)]);
+        frame(&mut app, vec![Event::Text(" 2".into())]);
+        assert_eq!(app.s.doc.swatches, before);
+        frame(&mut app, vec![press(Key::Enter)]);
+        let after = frame(&mut app, vec![]);
+        assert_eq!(app.s.doc.swatches[i].name, "Saffron 2");
+        assert_eq!(app.s.history_len(), steps + 1);
+        assert!(!after.nodes.iter().any(|(_, n)| n.label() == Some("Swatch name")));
+    }
+
+    /// Swatch options is a Craft menu from the panel's More button: Export is offered while there are swatches, and its
+    /// Add Swatch row adds the current fill once and closes the menu.
+    #[test]
+    fn swatch_options_adds_the_current_fill_from_its_menu_once() {
+        use egui::Event;
+        use egui::accesskit::{Action, ActionRequest, NodeId, TreeId, TreeUpdate};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(PathBuf::from("unused.png")));
+        app.open_panel(Some("swatchpanel"));
+        let frame = |app: &mut App, events| {
+            let screen =
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(screen, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        let node = |t: &TreeUpdate, label: &str| t.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, n)| (*id, n.is_disabled()));
+        let click = |id: NodeId| {
+            Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: id, data: None })
+        };
+        for _ in 0..6 {
+            frame(&mut app, vec![]);
+        }
+        let count = app.s.doc.swatches.len();
+        let t = frame(&mut app, vec![]);
+        let (more, _) = node(&t, "Swatch options: import, export, defaults").expect("the More button");
+        frame(&mut app, vec![click(more)]);
+        let mut open = frame(&mut app, vec![]);
+        for _ in 0..20 {
+            open = frame(&mut app, vec![]);
+        }
+        let (_, export_disabled) = node(&open, "Export Swatches…").expect("Export in the menu");
+        assert!(!export_disabled, "Export is offered while there are swatches");
+        // History also lists buttons named Add Swatch. Activate the menu entry.
+        let item = |tree: &TreeUpdate| {
+            tree.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label() == Some("Add Swatch")).map(|(id, _)| *id)
+        };
+        let add = item(&open).expect("Add Swatch in the menu");
+        frame(&mut app, vec![click(add)]);
+        let mut after = frame(&mut app, vec![]);
+        for _ in 0..60 {
+            after = frame(&mut app, vec![]);
+        }
+        assert_eq!(app.s.doc.swatches.len(), count + 1, "Add Swatch adds one swatch");
+        assert!(item(&after).is_none(), "the menu closes after the pick");
+    }
+
+    /// A delayed click on a dismissed menu must not even ask to clear the palette.
+    #[test]
+    fn a_dismissed_swatch_options_menu_takes_no_click() {
+        use egui::accesskit::{Action, ActionRequest, NodeId, Rect as AkRect, TreeId, TreeUpdate};
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(PathBuf::from("unused.png")));
+        app.open_panel(Some("swatchpanel"));
+        let frame = |app: &mut App, events| {
+            let screen =
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(screen, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        let node = |t: &TreeUpdate, label: &str| -> Option<(NodeId, Option<AkRect>)> {
+            t.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, n)| (*id, n.bounds()))
+        };
+        let centre = |b: AkRect| pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for _ in 0..6 {
+            frame(&mut app, vec![]);
+        }
+        let names = |app: &App| app.s.doc.swatches.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let before = names(&app);
+        assert!(before.len() > 2, "the default swatches are more than black and white");
+        for accesskit in [false, true] {
+            // The bar can lie below the visible part of the panel: open the menu by its accessible action.
+            let t = frame(&mut app, vec![]);
+            let (more, _) = node(&t, "Swatch options: import, export, defaults").expect("the More button");
+            frame(
+                &mut app,
+                vec![Event::AccessKitActionRequest(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: more,
+                    data: None,
+                })],
+            );
+            let mut open = frame(&mut app, vec![]);
+            for _ in 0..20 {
+                open = frame(&mut app, vec![]);
+            }
+            let (row, bounds) = node(&open, "Clear Swatches").expect("Swatch options is open");
+            let row_at = centre(bounds.expect("the row has bounds"));
+            frame(&mut app, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            let dismissed =
+                frame(&mut app, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+            assert!(node(&dismissed, "Clear Swatches").is_none(), "Escape removes the menu immediately");
+            if accesskit {
+                frame(
+                    &mut app,
+                    vec![Event::AccessKitActionRequest(ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node: row,
+                        data: None,
+                    })],
+                );
+            } else {
+                frame(&mut app, vec![Event::PointerMoved(row_at)]);
+                frame(&mut app, vec![press(row_at, true)]);
+                frame(&mut app, vec![press(row_at, false)]);
+            }
+            let mut after = frame(&mut app, vec![]);
+            for _ in 0..60 {
+                after = frame(&mut app, vec![]);
+            }
+            let how = if accesskit { "an AccessKit Click" } else { "a pointer click" };
+            assert!(app.confirm.is_none(), "{how} on a dismissed row asked to clear the swatches");
+            assert_eq!(names(&app), before, "{how} on a dismissed row changed the palette");
+            assert!(node(&after, "Clear Swatches").is_none(), "the menu stays closed ({how})");
         }
     }
 

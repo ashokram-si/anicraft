@@ -3,6 +3,7 @@
 use crate::a11y::Named;
 use crate::app::App;
 use crate::dock::Panel;
+use crate::interface::EditorUi as _;
 use crate::theme::{T, Type, text, with_type};
 use crate::timeline::FrameSel;
 use anicraft_engine::MAX_FRAME;
@@ -83,6 +84,8 @@ pub(crate) struct Draft {
     focus: bool,
     interval_field: Option<egui::Id>,
     error: Option<String>,
+    error_from_status: bool,
+    bounds_in_status: bool,
     preview: Preview,
 }
 
@@ -145,6 +148,8 @@ pub(crate) fn open(app: &mut App) {
         focus: true,
         interval_field: None,
         error: None,
+        error_from_status: false,
+        bounds_in_status: false,
         preview: Preview::default(),
     });
 }
@@ -227,7 +232,7 @@ impl Draft {
     }
 
     fn wheel_interval(&mut self, ctx: &Context, dialog: egui::Id, limit: i32) -> bool {
-        let popup = egui::Popup::is_any_open(ctx);
+        let popup = crate::interface::any_popup_open(ctx);
         let hovered = !popup
             && egui::AreaState::load(ctx, dialog)
                 .is_some_and(|area| ctx.rect_contains_pointer(egui::LayerId::new(egui::Order::Foreground, dialog), area.rect()));
@@ -408,7 +413,7 @@ pub(crate) fn escape(app: &mut App, ctx: &Context) {
         || app.tl_drag != crate::timeline::TlDrag::None
         || app.text_edit.is_some()
         || app.path_pick.is_some()
-        || egui::Popup::is_any_open(ctx)
+        || crate::interface::any_popup_open(ctx)
         || app.tool_flyout.dismissed_here(ctx)
         || crate::array_panel::current_or_previous_text(ctx).is_some_and(|id| !in_dialog_window || draft.interval_field != Some(id))
     {
@@ -532,6 +537,7 @@ fn commit(app: &mut App, ctx: &Context) {
         restore_focus(ctx);
     } else {
         draft.error = app.status.as_ref().filter(|status| status.error).map(|status| status.text.clone());
+        draft.error_from_status = draft.error.is_some();
         if draft.current(app) {
             app.stagger = Some(draft);
         }
@@ -569,14 +575,14 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
         .show(ctx, |ui| {
             ui.set_width(360.0_f32.min((work.width() - 24.0).max(150.0)));
             ui.horizontal_wrapped(|ui| {
-                ui.label(text(Type::Caption, tr!("Bottom first")));
+                ui.caption(text(Type::Caption, tr!("Bottom first")));
                 let endpoint = draft.capacity.min(limit);
                 let slider = ui
                     .add_enabled(limit > 0, egui::Slider::new(&mut draft.settings.interval, -endpoint..=endpoint).show_value(false))
                     .named(tr!("Stagger interval slider"));
                 crate::a11y::focus_ring(ui, &slider);
                 draft.extend_at_edge(ui, &slider, endpoint, limit);
-                ui.label(text(Type::Caption, tr!("Top first")));
+                ui.caption(text(Type::Caption, tr!("Top first")));
                 let mut interval = draft.settings.interval;
                 let field = with_type(ui, Type::Data, |ui| {
                     ui.add_enabled(limit > 0, egui::DragValue::new(&mut interval).range(-limit..=limit).max_decimals(0).speed(1.0))
@@ -604,12 +610,12 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                 crate::a11y::focus_ring(ui, &overwrite);
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr!("Padding"));
-                egui::ComboBox::from_id_salt("stagger_padding")
+                ui.caption(tr!("Padding"));
+                crate::interface::Picker::new("stagger_padding")
                     .selected_text(draft.settings.padding.label())
                     .show_ui(ui, |ui| {
                         for padding in [Padding::None, Padding::Empty, Padding::Held] {
-                            ui.selectable_value(&mut draft.settings.padding, padding, padding.label());
+                            ui.choose(&mut draft.settings.padding, padding, padding.label());
                         }
                     })
                     .response
@@ -627,15 +633,15 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                     draft.settings.stretch_tweens = checked;
                 }
             });
-            ui.separator();
+            ui.rule();
             let current_limit = ui
                 .horizontal_wrapped(|ui| {
-                    if ui.button(tr!("Reset")).clicked() {
+                    if ui.action(tr!("Reset")).clicked() {
                         draft.reset();
                         ui.ctx().request_repaint();
                         announce = true;
                     }
-                    cancel = ui.button(tr!("Cancel")).clicked();
+                    cancel = ui.action(tr!("Cancel")).clicked();
                     let current_limit = limits[usize::from(draft.settings.overwrite)];
                     if current_limit != limit {
                         draft.set_interval(draft.settings.interval, current_limit);
@@ -643,30 +649,36 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                         draft.slider_drag = None;
                         ui.ctx().request_repaint();
                     }
-                    apply = ui.add_enabled(draft.settings.interval != 0, egui::Button::new(tr!("Commit"))).clicked();
+                    apply = ui.add_enabled(draft.settings.interval != 0, crate::interface::Action::new(tr!("Commit"))).clicked();
                     current_limit
                 })
                 .inner;
-            ui.horizontal_wrapped(|ui| {
-                if draft.settings != before {
-                    draft.error = None;
+            if draft.settings != before {
+                draft.error = None;
+                draft.error_from_status = false;
+            }
+            let bounds = (current_limit == 0).then(|| tr!("There is no room to stagger these frames. Select fewer frames or layers."));
+            if bounds.is_none() {
+                draft.bounds_in_status = false;
+            }
+            if let Some(error) = bounds.or(draft.error.as_deref()) {
+                if announce && bounds.is_some() {
+                    app.status_err(error);
+                    draft.bounds_in_status = true;
                 }
-                let bounds = (current_limit == 0).then(|| tr!("There is no room to stagger these frames. Select fewer frames or layers."));
-                if let Some(error) = bounds.or(draft.error.as_deref()) {
-                    ui.label(text(Type::Caption, error).color(T.error));
-                    if announce && bounds.is_some() {
-                        app.status_err(error);
-                    }
-                } else {
+                let in_status = if bounds.is_some() { draft.bounds_in_status } else { draft.error_from_status };
+                crate::interface::error_notice(ui, error, !in_status);
+            } else {
+                ui.horizontal_wrapped(|ui| {
                     let summary = draft.summary();
                     let mode = if draft.settings.overwrite { tr!("Replace lead-in and destination frames") } else { tr!("Shift later frames right") };
-                    ui.label(text(Type::Caption, &summary));
-                    ui.label(text(Type::Caption, mode));
+                    ui.caption(text(Type::Caption, &summary));
+                    ui.caption(text(Type::Caption, mode));
                     if announce || draft.settings != before && draft.settings.interval == before.interval {
                         app.status_ok(summary);
                     }
-                }
-            });
+                });
+            }
         });
 
     crate::a11y::name_title_bar(&shown, title);
@@ -745,6 +757,7 @@ impl Draft {
                 Err(error) => {
                     self.preview.rows.clear();
                     self.error = Some(crate::i18n::t_dyn(&error.to_string()).into_owned());
+                    self.error_from_status = false;
                     return;
                 }
             };
@@ -857,9 +870,17 @@ mod tests {
     }
 
     fn node(ctx: &Context, app: &mut App, label: &str) -> (NodeId, Node) {
-        // A newly opened floating window gets an invisible sizing pass.
+        // Sizing can already expose the name of a new picker, before it has bounds
+        // or accepts input. Wait for the control on the visible window.
         (0..3)
-            .find_map(|_| frame(ctx, app, vec![]).platform_output.accesskit_update?.nodes.into_iter().find(|(_, node)| node.label() == Some(label)))
+            .find_map(|_| {
+                frame(ctx, app, vec![])
+                    .platform_output
+                    .accesskit_update?
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.label() == Some(label) && node.bounds().is_some())
+            })
             .unwrap_or_else(|| panic!("missing accessible control {label}"))
     }
 
@@ -1475,6 +1496,10 @@ mod tests {
         crate::theme::apply_palette(&Context::default(), Palette::Graphite);
     }
 
+    fn release_escape() -> Event {
+        Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }
+    }
+
     #[test]
     fn stagger_escape_dismisses_padding_popup_before_the_preview() {
         let (mut app, ctx, _) = selected();
@@ -1486,6 +1511,10 @@ mod tests {
         frame(&ctx, &mut app, vec![key(Key::Escape)]);
         assert!(!egui::Popup::is_any_open(&ctx));
         assert!(app.stagger.is_some());
+        // Holding Escape must not also cancel the preview. Only a fresh press does.
+        frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert!(app.stagger.is_some());
+        frame(&ctx, &mut app, vec![release_escape()]);
         frame(&ctx, &mut app, vec![key(Key::Escape)]);
         assert!(app.stagger.is_none());
         assert_eq!(app.s.state, state);
@@ -1504,6 +1533,7 @@ mod tests {
         assert_eq!(app.frame_sel, sel);
         assert_eq!(app.s.state, state);
 
+        frame(&ctx, &mut app, vec![release_escape()]);
         app.invoke(COMMAND);
         app.stagger.as_mut().expect("draft").viewport = Some(ViewportId::from_hash_of("native Timeline"));
         app.path_pick = Some(ElementId(42));

@@ -448,7 +448,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | SVG | **done** | [ADR 0021](adr/0021-svg-clips-masks-text.md). Missing: matching the stage to the SVG ([#155](https://github.com/storytold/anicraft/issues/155), P-038). |
 | PNG, JPEG | **done** | |
 | GIF (animated, as frames), BMP, WebP, TIFF | **partial** | BMP, WebP and GIF import as still bitmaps (first frame only for animated GIF and WebP; animated GIF frames also import through `file.import_video` via ffmpeg). Missing: native animated GIF/WebP frame import and TIFF (P-037). |
-| Image sequences as frames | **partial**? | Files dropped together are routed by type ([ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md)); numbered files becoming successive keyframes was not verified (P-037). |
+| Image sequences as frames | **partial** | `file.import_image_sequence` brings a numbered run in as successive keyframes, and **File › Import › Import to Stage…** offers to import a sequence when a numbered picture is picked. Missing: offering it on a drop of numbered files, and picking a sequence in the browser (P-037). |
 | Illustrator files, with layers | **won't do** as such | A proprietary format. SVG and the vector clipboard (P-038) are the route. |
 | Photoshop files, with layers | **missing** | The layer format is documented publicly; a candidate through craft-libs (P-038). |
 | Sound: WAV, MP3, Ogg | **done** | |

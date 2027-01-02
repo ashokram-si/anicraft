@@ -22,6 +22,7 @@
 //! alpha, each a curve of its own. Last come quality and the switches, which hold their keys:
 //! their curves are steps and they take no ease.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{SQUARE, T, TARGET, Type, color, font, text, with_type};
@@ -36,6 +37,12 @@ const RULER_H: f32 = 24.0;
 /// The lane under the ruler with every property's keys.
 const LANE_H: f32 = 16.0;
 const FOOTER_H: f32 = 38.0;
+
+/// The ease picker and tween actions need separate rows in a narrow dock.
+/// Reserve both before measuring the visible tracks and the curve's hit area.
+fn footer_height(body: Rect) -> f32 {
+    if body.width() < 850.0 { 2.0 * FOOTER_H } else { FOOTER_H }
+}
 /// Room inside the graph around the curve, in points.
 const PAD: f32 = 18.0;
 /// Pointer distance that grabs a key or a handle.
@@ -249,8 +256,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.me_sel_at = here;
     }
     app.me_sel.retain(|(p, f)| m.track(*p).is_some_and(|t| t.key_at(*f).is_some()));
-    let list = Rect::from_min_max(body.left_top(), pos2(body.left() + LIST_W, body.bottom() - FOOTER_H));
-    let graph_full = Rect::from_min_max(pos2(list.right(), body.top()), pos2(body.right(), body.bottom() - FOOTER_H));
+    let list = Rect::from_min_max(body.left_top(), pos2(body.left() + LIST_W, body.bottom() - footer_height(body)));
+    let graph_full = Rect::from_min_max(pos2(list.right(), body.top()), pos2(body.right(), body.bottom() - footer_height(body)));
     let ruler = Rect::from_min_max(graph_full.left_top(), pos2(graph_full.right(), graph_full.top() + RULER_H));
     let lane = Rect::from_min_max(pos2(graph_full.left(), ruler.bottom()), pos2(graph_full.right(), ruler.bottom() + LANE_H));
     let graph = Rect::from_min_max(pos2(graph_full.left(), lane.bottom()), graph_full.right_bottom());
@@ -357,19 +364,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .custom_parser(move |s| words.iter().position(|w| w.eq_ignore_ascii_case(s.trim())).map(|i| (i + 1) as f64).or_else(|| s.trim().parse::<f64>().ok()));
                 ui.add_sized(vec2(field.width(), field.height()), dv).named(label)
             }),
-            None => with_type(&mut cell, Type::Data, |ui| ui.add_sized(vec2(field.width(), field.height()), egui::DragValue::new(&mut v).speed(speed).range(range).max_decimals(1).suffix(suffix)).named(label)),
+            None => with_type(&mut cell, Type::Data, |ui| ui.add_sized(vec2(field.width(), field.height()), crate::interface::Number::new(&mut v).speed(speed).range(range).max_decimals(1).suffix(suffix).name(label))),
         };
+        let is_number = p.filter().map(|f| f.param).is_none_or(|q| !q.is_stepped());
         if p.is_stepped() {
             v = v.round();
         }
-        if r.changed() && (!p.is_stepped() || (v - now_of(p)).abs() > 0.5) {
-            app.me_prop = p;
-            app.s.begin_gesture(tr_noop!("Property keyframe"));
-            app.run("motion.set_key", json!({"property": p.key(), "frame": app.s.frame, "value": v}));
-        }
-        // A switch is one click: its undo step ends with it.
-        if r.drag_stopped() || (r.changed() && p.is_stepped() && !r.dragged()) {
-            app.s.end_gesture();
+        if is_number {
+            crate::panels::transform_fields(app, &[&r], tr_noop!("Property keyframe"), |app| {
+                app.me_prop = p;
+                app.run("motion.set_key", json!({"property": p.key(), "frame": app.s.frame, "value": v}));
+            });
+            if r.drag_stopped() && app.s.in_gesture() {
+                app.s.end_gesture();
+                app.live_gesture = None;
+            }
+        } else {
+            if r.changed() && (!p.is_stepped() || (v - now_of(p)).abs() > 0.5) {
+                app.me_prop = p;
+                app.s.begin_gesture(tr_noop!("Property keyframe"));
+                app.run("motion.set_key", json!({"property": p.key(), "frame": app.s.frame, "value": v}));
+            }
+            // A switch is one click: its undo step ends with it.
+            if r.drag_stopped() || (r.changed() && p.is_stepped() && !r.dragged()) {
+                app.s.end_gesture();
+            }
         }
         // Key toggle: a filled diamond where this property has a key at the playhead.
         let keyed = track.is_some_and(|t| t.key_at(offset).is_some());
@@ -914,18 +933,23 @@ fn diamond(p: &egui::Painter, c: Pos2, r: f32, fill: Color32, stroke: Stroke) {
 /// The ease of the selected segment, and the tween's own actions.
 #[allow(clippy::too_many_arguments)]
 fn footer(app: &mut App, ui: &mut egui::Ui, body: Rect, track: Option<&Track>, sel_key: Option<u32>, start: u32, rows: &[Property], label: &str, keep_area: bool) {
-    let bar = Rect::from_min_max(pos2(body.left(), body.bottom() - FOOTER_H), body.right_bottom());
+    let bar = Rect::from_min_max(pos2(body.left(), body.bottom() - footer_height(body)), body.right_bottom());
     ui.painter().rect_filled(bar, SQUARE, T.panel_alt);
     ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, T.border));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let row = |y| {
+        let rect = Rect::from_min_size(pos2(bar.left(), y), vec2(bar.width(), FOOTER_H));
+        egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center))
+    };
+    let mut child = ui.new_child(row(bar.top()));
     let ui = &mut child;
     let p = app.me_prop;
     let seg = sel_key.zip(track).and_then(|(f, t)| t.key_at(f).filter(|i| *i + 1 < t.keys.len()).and_then(|i| t.keys.get(i)).map(|k| (f, k.ease.clone())));
-    ui.label(text(Type::Label, tr!("{property} ease", property = label)));
+    let hint = tr!("Moving the object on the stage inside the span adds keys here");
+    ui.caption(text(Type::Label, tr!("{property} ease", property = label))).on_hover_text(hint);
     match seg {
         // Quality and the switches hold their keys (ADR 0099).
         _ if p.is_stepped() => {
-            ui.label(text(Type::Caption, tr!("Holds each key until the next one (no ease)")));
+            ui.caption(text(Type::Caption, tr!("Holds each key until the next one (no ease)")));
         }
         Some((f, ease)) => {
             // The presets and the saved eases (ADR 0081); Edit Ease… shapes the segment's curve.
@@ -936,43 +960,59 @@ fn footer(app: &mut App, ui: &mut egui::Ui, body: Rect, track: Option<&Track>, s
                 Some(crate::ease_editor::Picked::Edit) => crate::ease_editor::open_motion(app, start + f, p),
                 None => {}
             }
-            if ui.button("✎").on_hover_text(tr!("Edit Ease…")).named(tr!("Edit Ease…")).clicked() {
+            if crate::ease_editor::edit_button(ui).clicked() {
                 crate::ease_editor::open_motion(app, start + f, p);
             }
-            if ui.button(tr!("Same for all")).on_hover_text(tr!("Give every property's segment at this frame this ease")).clicked() {
+            if ui.action(tr!("Same for all")).on_hover_text(tr!("Give every property's segment at this frame this ease")).clicked() {
                 app.run("motion.set_ease", json!({"frame": start + f, "easing": anicraft_engine::params::easing_json(&ease)}));
             }
         }
         None => {
-            ui.label(text(Type::Caption, tr!("Pick a key that has another key after it")));
+            ui.caption(text(Type::Caption, tr!("Pick a key that has another key after it")));
         }
     }
-    ui.separator();
+    // A narrow dock puts the tween's actions on a second row.
+    let mut actions;
+    let ui = if bar.height() > FOOTER_H {
+        actions = ui.new_child(row(bar.bottom() - FOOTER_H));
+        &mut actions
+    } else {
+        ui.rule();
+        ui
+    };
     // Animate's "+" for colour effects: list another style's properties (keying one adds it).
     let missing: Vec<ColorStyle> = [ColorStyle::Alpha, ColorStyle::Brightness, ColorStyle::Tint, ColorStyle::Advanced].into_iter().filter(|s| !rows.iter().any(|p| p.style() == Some(*s))).collect();
     if !missing.is_empty() {
-        ui.menu_button(tr!("Add Colour Effect"), |ui| {
-            for st in missing {
-                if ui.button(crate::i18n::t(st.label())).clicked() {
-                    app.me_styles.push(st);
-                    app.me_prop = Property::ALL.into_iter().find(|p| p.style() == Some(st)).unwrap_or(Property::Alpha);
-                    ui.close();
-                }
-            }
-        })
-        .response
-        .on_hover_text(tr!("List a colour effect style's properties here; keying one adds it to the tween"));
+        use craft::ui::contract::{Entry, Trigger};
+        use craft::ui::menu::Menu;
+
+        // Escape returns focus to Add Colour Effect.
+        let title = tr!("Add Colour Effect");
+        let add = ui.action(title).on_hover_text(tr!("List a colour effect style's properties here; keying one adds it to the tween"));
+        let entries: Vec<_> = missing.iter().map(|st| Entry::new(*st, craft::keymap::mnemonic::literal(crate::i18n::t(st.label())))).collect();
+        let pick = crate::interface::menu_scope(ui, |ui| {
+            crate::interface::hang(Menu::new(title).opened_by(&add, Trigger::Press), ui, &add).pick(ui, &entries)
+        });
+        crate::interface::hung(ui, &add, &pick.response);
+        if let Some(st) = pick.picked {
+            app.me_styles.push(st);
+            app.me_prop = Property::ALL.into_iter().find(|p| p.style() == Some(st)).unwrap_or(Property::Alpha);
+        }
     }
     let mut keep = keep_area;
     if crate::theme::checkbox(ui, &mut keep, tr!("Keep area")).on_hover_text(tr!("Squash and stretch without growing: scale goes geometrically between keys, and a scale axis without keys follows the other so the area stays")).named(tr!("Keep area")).changed() {
         app.run("timeline.set_keep_area", json!({"keep_area": keep, "frame": start}));
     }
-    if ui.button(tr!("Remove Tween")).on_hover_text(tr!("The object stays as it is on the span's first frame ({undo} to undo)", undo = app.undo_key())).clicked() {
+    if ui.action(tr!("Remove Tween")).on_hover_text(tr!("The object stays as it is on the span's first frame ({undo} to undo)", undo = app.undo_key())).clicked() {
         app.run("timeline.remove_tween", json!({}));
     }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(text(Type::Caption, tr!("Moving the object on the stage inside the span adds keys here")));
-    });
+    // The hint stays on the ease label's tooltip when it would crowd the actions.
+    let hint_width = ui.painter().layout_no_wrap(hint.to_owned(), font(Type::Caption), T.text).rect.width();
+    if ui.available_width() >= hint_width {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.caption(text(Type::Caption, hint));
+        });
+    }
 }
 
 /// No motion tween at the playhead: say how to get one.
@@ -985,11 +1025,11 @@ fn empty_state(app: &mut App, ui: &mut egui::Ui, body: Rect) {
     };
     let r = Rect::from_center_size(body.center(), vec2(body.width().min(520.0), 90.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Center)));
-    child.label(text(Type::Heading, tr!("Motion Editor")));
+    child.caption(text(Type::Heading, tr!("Motion Editor")));
     child.add_space(4.0);
-    child.label(text(Type::Caption, msg));
+    child.caption(text(Type::Caption, msg));
     child.add_space(6.0);
-    if k.is_some_and(|(has, _)| has) && child.button(tr!("Create Motion Tween")).clicked() {
+    if k.is_some_and(|(has, _)| has) && child.action(tr!("Create Motion Tween")).clicked() {
         app.invoke("timeline.create_motion_tween");
     }
 }
@@ -997,6 +1037,94 @@ fn empty_state(app: &mut App, ui: &mut egui::Ui, body: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The menu lists styles that the tween does not have. Selecting Tint shows its properties without adding a key.
+    #[test]
+    fn add_colour_effect_opens_a_menu_of_the_missing_styles_and_lists_the_picked_one() {
+        use egui::accesskit::{Action, ActionRequest, NodeId, TreeId, TreeUpdate};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
+        let mut app = App::with_context(&ctx, session, Some(std::path::PathBuf::from("unused.png")));
+        app.open_panel(Some("motion"));
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| -> TreeUpdate {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("an accessibility tree")
+        };
+        let click = |id: NodeId| {
+            egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: id, data: None })
+        };
+        let find = |t: &TreeUpdate, label: &str| t.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id);
+        let mut t = frame(&mut app, Vec::new());
+        for _ in 0..3 {
+            t = frame(&mut app, Vec::new());
+        }
+        let history = app.s.history_len();
+        assert!(!app.me_styles.contains(&ColorStyle::Tint), "the screenshot tween has no Tint rows");
+        let add = find(&t, "Add Colour Effect").expect("Add Colour Effect in the Motion Editor's footer");
+        frame(&mut app, vec![click(add)]);
+        for _ in 0..3 {
+            t = frame(&mut app, Vec::new());
+        }
+        let tint = find(&t, "Tint").expect("the menu lists Tint, a style the tween lacks");
+        frame(&mut app, vec![click(tint)]);
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        assert!(app.me_styles.contains(&ColorStyle::Tint), "picking Tint lists its properties");
+        assert_eq!(app.me_prop.style(), Some(ColorStyle::Tint), "the Motion Editor shows a Tint property");
+        assert_eq!(app.s.history_len(), history, "listing a style keys nothing");
+    }
+
+    /// The empty state's heading and message are Craft text and Create Motion Tween is a Craft button: a pointer
+    /// click on it runs the command (a tween, or the convert-to-symbol confirmation for raw artwork), once.
+    #[test]
+    fn the_empty_state_offers_create_motion_tween_as_a_craft_button() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
+        let mut app = App::with_context(&ctx, session, Some(std::path::PathBuf::from("unused.png")));
+        app.run("layer.select", json!({"index": 1}));
+        // Properties offers the same command. Exercise only the Motion Editor's button.
+        if app.panel_visible(crate::dock::Panel::Properties) {
+            app.toggle_panel(crate::dock::Panel::Properties);
+        }
+        app.show_panel(crate::dock::Panel::MotionEditor);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update
+        };
+        let mut tree = None;
+        for _ in 0..3 {
+            tree = frame(&mut app, Vec::new());
+        }
+        let frame_no = app.s.frame;
+        let has_motion = |app: &App| app.s.active_layer().and_then(|l| l.keyframe_at(frame_no)).is_some_and(|k| k.motion.is_some());
+        assert!(!has_motion(&app), "the Star span starts without a motion tween");
+        let tree = tree.expect("an accessibility tree");
+        let buttons: Vec<_> =
+            tree.nodes.iter().filter(|(_, n)| n.label() == Some("Create Motion Tween") && n.role() == egui::accesskit::Role::Button).collect();
+        assert_eq!(buttons.len(), 1, "one Create Motion Tween button");
+        let message = tr!("This span has no motion tween. Create one to animate its object property by property.");
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(message) || n.label() == Some(message)), "the message is shown as text");
+        let b = buttons[0].1.bounds().expect("the button has bounds");
+        let at = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let steps = app.s.history_len();
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![press(true)]);
+        frame(&mut app, vec![press(false)]);
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        let confirming = app.convert.as_ref().is_some_and(|d| matches!(d.purpose, crate::convert_symbol::Purpose::MotionTween { .. }));
+        assert!(has_motion(&app) || confirming, "the click runs Create Motion Tween");
+        assert!(app.s.history_len() <= steps + 1, "one command, not one per frame");
+    }
 
     /// ADR 0092: each filter of the object is listed by name, its numbers under it, after the
     /// colour effect.
@@ -1055,5 +1183,71 @@ mod tests {
         // Handles of a flat segment measure against a share of the view instead of zero.
         assert_eq!(handle_span(5.0, 5.0, 0.0, 100.0), 25.0);
         assert_eq!(handle_span(0.0, 40.0, 0.0, 100.0), 40.0);
+    }
+
+    /// Scrubbing a Motion Editor property number on an unkeyed frame and pressing Escape reverts
+    /// the live motion keyframe and leaves zero undo steps.
+    #[test]
+    fn escape_on_motion_property_field_reverts_keyframe_and_leaves_no_undo_step() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), None);
+        app.run("draw.rect", json!({"x": 40, "y": 40, "w": 60, "h": 40}));
+        app.run("modify.convert_to_symbol", json!({"name": "Mover", "kind": "movie_clip"}));
+        app.run("timeline.goto", json!({"frame": 10}));
+        app.run("timeline.insert_frame", json!({}));
+        app.run("timeline.goto", json!({"frame": 0}));
+        app.run("timeline.create_motion_tween", json!({}));
+        app.run("timeline.goto", json!({"frame": 5}));
+
+        let x_keys = |app: &App| {
+            app.s
+                .active_layer()
+                .and_then(|l| l.keyframe_at(5))
+                .and_then(|k| k.motion.as_ref())
+                .and_then(|m| m.track(Property::X))
+                .map(|t| t.keys.len())
+                .unwrap_or(0)
+        };
+        assert_eq!(x_keys(&app), 0, "frame 5 starts unkeyed");
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 600.0));
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                show(app, ui);
+            });
+            out.textures_delta.clear();
+            app.finish_live_gesture(&ctx);
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes = draw(&mut app, vec![]);
+        }
+        let b = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("X"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("X number field in Motion Editor");
+        let center = pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32);
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+
+        let undo0 = app.s.history().undo_len();
+        draw(&mut app, vec![egui::Event::PointerMoved(center), press(center, true)]);
+        draw(&mut app, vec![egui::Event::PointerMoved(center + vec2(30.0, 0.0))]);
+        draw(&mut app, vec![egui::Event::PointerMoved(center + vec2(60.0, 0.0))]);
+        assert!(x_keys(&app) > 0, "dragging X keyed frame 5 live");
+        assert!(app.s.in_gesture(), "drag opened a live gesture");
+
+        draw(&mut app, vec![
+            egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        draw(&mut app, vec![press(center + vec2(60.0, 0.0), false)]);
+        draw(&mut app, vec![]);
+        assert_eq!(x_keys(&app), 0, "Escape removed the live motion keyframe");
+        assert!(!app.s.in_gesture(), "Escape ended the live gesture");
+        assert_eq!(app.s.history().undo_len(), undo0, "Escape left zero undo steps");
     }
 }

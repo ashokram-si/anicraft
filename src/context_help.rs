@@ -229,6 +229,7 @@ pub const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("file.export", "exporting-and-publish.md#exporting-one-format"),
     ("file.import", "images-and-sound.md#importing-images"),
     ("file.import_video", "images-and-sound.md#importing-video"),
+    ("file.import_image_sequence", "images-and-sound.md#importing-an-image-sequence"),
     ("file.video_info", "images-and-sound.md#importing-video"),
     ("layer.set_video", "images-and-sound.md#importing-video"),
     ("file.publish", "exporting-and-publish.md#publish"),

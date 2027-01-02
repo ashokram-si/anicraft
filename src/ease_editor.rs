@@ -15,6 +15,7 @@
 //! time and value can also be typed. Each drag is one undo step, and every change is an
 //! `ease.*` command, so the stage shows it at once.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{SQUARE, T, Type, font, text, with_type};
@@ -159,27 +160,38 @@ pub enum Picked {
     Edit,
 }
 
+/// The pencil beside an easing picker. The bundled text fonts need not contain a pencil glyph.
+pub fn edit_button(ui: &mut egui::Ui) -> egui::Response {
+    use craft::behavior::IconId;
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props, Show};
+    let label = tr!("Edit Ease…");
+    let side = ui.spacing().interact_size.y;
+    let (id, rect) = ui.allocate_space(vec2(side, side));
+    Button::new(label).id(id).icon(IconId::new("pencil")).painted("").show_at(ui, rect).response.on_hover_text(label).named(label)
+}
+
 /// The ease menu (see the module docs), showing `current`; `name` is its accessible name.
 pub fn picker(app: &App, ui: &mut egui::Ui, menu: &str, current: &Easing, width: f32, name: &str) -> Option<Picked> {
     let mut out = None;
-    let r = egui::ComboBox::from_id_salt(menu).width(width).height(560.0).selected_text(label(&app.s.doc, current)).show_ui(ui, |ui| {
+    let r = crate::interface::Picker::new(menu).width(width).height(560.0).selected_text(label(&app.s.doc, current)).show_ui(ui, |ui| {
         ui.set_min_width(4.0 * THUMB.x + 80.0);
-        if ui.selectable_label(*current == Easing::Linear, tr!("No Ease")).clicked() {
+        if ui.choice(*current == Easing::Linear, tr!("No Ease")).clicked() {
             out = Some(Picked::Ease(json!("Linear")));
         }
         let classic = matches!(current, Easing::Classic(_));
-        if ui.selectable_label(classic, tr!("Classic Ease")).on_hover_text(tr!("One strength: −100 eases in, +100 eases out")).clicked() && !classic {
+        if ui.choice(classic, tr!("Classic Ease")).on_hover_text(tr!("One strength: −100 eases in, +100 eases out")).clicked() && !classic {
             out = Some(Picked::Ease(json!({"classic": -50})));
         }
-        ui.separator();
+        ui.rule();
         if let Some(ease) = named_thumbnails(ui, current) {
             out = Some(Picked::Ease(easing_json(&ease)));
         }
         if !app.s.doc.eases.is_empty() {
-            ui.separator();
-            ui.label(text(Type::Heading, tr!("Saved eases")));
+            ui.rule();
+            ui.caption(text(Type::Heading, tr!("Saved eases")));
             for s in app.s.doc.eases.iter() {
-                if ui.selectable_label(*current == s.ease, &s.name).clicked() {
+                if ui.choice(*current == s.ease, &s.name).clicked() {
                     out = Some(Picked::Ease(json!({"saved": s.name})));
                 }
             }
@@ -187,8 +199,8 @@ pub fn picker(app: &App, ui: &mut egui::Ui, menu: &str, current: &Easing, width:
         if let Some(p) = plugin_eases(app, ui, current) {
             out = Some(p);
         }
-        ui.separator();
-        if ui.button(tr!("Edit Ease…")).on_hover_text(tr!("Shape the curve point by point, save it, copy it to other tweens")).clicked() {
+        ui.rule();
+        if ui.action(tr!("Edit Ease…")).on_hover_text(tr!("Shape the curve point by point, save it, copy it to other tweens")).clicked() {
             out = Some(Picked::Edit);
         }
     });
@@ -205,11 +217,11 @@ pub fn picker(app: &App, ui: &mut egui::Ui, menu: &str, current: &Easing, width:
 /// Pick a named preset using the same grid as the tween menu.
 pub fn named_picker(ui: &mut egui::Ui, menu: &str, current: &Easing, width: f32, name: &str) -> Option<Easing> {
     let selected = current.family().map_or_else(|| tr!("Linear").to_string(), |(f, d)| preset_name(f, d));
-    let response = egui::ComboBox::from_id_salt(menu).width(width).height(560.0).truncate().selected_text(selected)
+    let response = crate::interface::Picker::new(menu).width(width).height(560.0).truncate().selected_text(selected)
         .show_ui(ui, |ui| {
             ui.set_min_width(4.0 * THUMB.x + 80.0);
-            let linear = ui.selectable_label(*current == Easing::Linear, tr!("Linear")).clicked();
-            ui.separator();
+            let linear = ui.choice(*current == Easing::Linear, tr!("Linear")).clicked();
+            ui.rule();
             named_thumbnails(ui, current).or(linear.then_some(Easing::Linear))
         });
     response.response.set_name(name);
@@ -239,14 +251,14 @@ fn plugin_eases(app: &App, ui: &mut egui::Ui, current: &Easing) -> Option<Picked
         return None;
     }
     let mut out = None;
-    ui.separator();
-    ui.label(text(Type::Heading, tr!("Plug-in eases")));
+    ui.rule();
+    ui.caption(text(Type::Heading, tr!("Plug-in eases")));
     let mut i = 0;
     while let Some((plugin, _)) = eases.get(i) {
         let group: Vec<_> = eases[i..].iter().take_while(|(p, _)| p.id() == plugin.id()).collect();
         i += group.len();
         // The plug-in's own name and its eases' names are its text, shown as written.
-        ui.label(text(Type::Caption, plugin.manifest().name.clone()));
+        ui.caption(text(Type::Caption, plugin.manifest().name.clone()));
         ui.horizontal_wrapped(|ui| {
             for (p, c) in group {
                 let e = Easing::Sampled(std::sync::Arc::new(anicraft_engine::doc::SampledEase::new(&c.name, p.id(), &c.id, c.values.clone())));
@@ -269,7 +281,15 @@ fn thumb(ui: &mut egui::Ui, e: &Easing, on: bool, name: &str) -> egui::Response 
     let p = ui.painter();
     p.rect_filled(rect, T.rc(), if on { T.accent_dim } else if resp.hovered() { T.hover } else { T.field });
     plot(p, rect.shrink(4.0), e, -0.35, 1.35, Stroke::new(1.5, if on { T.accent_text } else { T.tween }));
-    a11y::control(ui, &resp, Role::Button, name, Some(on));
+    a11y::control(ui, &resp, Role::Button, name, None);
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::ListBoxOption);
+        node.clear_toggled();
+        node.set_selected(on);
+    });
+    if resp.clicked() {
+        ui.close();
+    }
     resp.on_hover_text(name)
 }
 
@@ -335,7 +355,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .min_width(420.0)
         .show(ctx, |ui| body(app, &mut ed, ui, &ease));
     a11y::name_title_bar(&shown, title);
-    let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let esc = !crate::interface::any_popup_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     if open && !esc {
         app.ease = Some(ed);
     }
@@ -355,7 +375,7 @@ fn heading(app: &App, ed: &EaseEditor) -> String {
 }
 
 fn body(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
-    ui.label(text(Type::Heading, heading(app, ed)));
+    ui.caption(text(Type::Heading, heading(app, ed)));
     ui.add_space(4.0);
     // ---- property groups (classic tweens) ----
     if let EaseTarget::Tween { layer, frame } = ed.target {
@@ -372,7 +392,7 @@ fn body(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
                     ui.add_space(8.0);
                     for g in EaseGroup::ALL {
                         let on = ed.group == Some(g);
-                        if ui.selectable_label(on, crate::i18n::t(g.label())).on_hover_text(label(&app.s.doc, tw.ease(g))).clicked() && !on {
+                        if ui.choice(on, crate::i18n::t(g.label())).on_hover_text(label(&app.s.doc, tw.ease(g))).clicked() && !on {
                             ed.group = Some(g);
                             ed.selected = None;
                         }
@@ -388,7 +408,7 @@ fn body(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
     }
     // ---- the preset menu, the classic strength ----
     ui.horizontal(|ui| {
-        ui.label(text(Type::Label, tr!("Ease")));
+        ui.caption(text(Type::Label, tr!("Ease")));
         match picker(app, ui, "ease_editor_menu", ease, 170.0, tr!("Ease")) {
             Some(Picked::Ease(e)) => {
                 app.run("ease.set", ed.with(json!({"easing": e})));
@@ -398,11 +418,11 @@ fn body(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
         }
         if let Easing::Classic(s) = ease {
             let mut v = *s;
-            ui.label(text(Type::Label, tr!("Strength")));
-            let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut v).range(-100.0..=100.0).speed(1.0).max_decimals(0))).named(tr!("Classic ease strength"));
-            if r.changed() {
-                crate::panels::live(app, tr_noop!("Ease"), "ease.set", ed.with(json!({"easing": {"classic": v}})));
-            }
+            ui.caption(text(Type::Label, tr!("Strength")));
+            let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut v).range(-100.0..=100.0).speed(1.0).max_decimals(0))).named(tr!("Classic ease strength"));
+            crate::panels::transform_fields(app, &[&r], tr_noop!("Ease"), |app| {
+                app.run("ease.set", ed.with(json!({"easing": {"classic": v}})));
+            });
         }
     });
     ui.add_space(4.0);
@@ -415,70 +435,70 @@ fn body(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
         let n = curve.points().len();
         match ed.selected.filter(|i| *i < n).and_then(|i| curve.points().get(i).map(|p| (i, *p))) {
             Some((i, p)) => {
-                ui.label(text(Type::Label, tr!("Point {index} of {count}", index = i + 1, count = n)));
+                ui.caption(text(Type::Label, tr!("Point {index} of {count}", index = i + 1, count = n)));
                 let end = i == 0 || i + 1 == n;
                 let (mut x, mut y) = (p.at.x * 100.0, p.at.y * 100.0);
                 ui.add_enabled_ui(!end, |ui| {
-                    ui.label(text(Type::Label, tr!("Time")));
-                    let rx = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut x).range(0.0..=100.0).speed(0.5).max_decimals(1).suffix(" %"))).named(tr!("Point time"));
-                    ui.label(text(Type::Label, tr!("Value")));
-                    let ry = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut y).range(-1000.0..=1000.0).speed(0.5).max_decimals(1).suffix(" %"))).named(tr!("Point value"));
-                    if rx.changed() || ry.changed() {
-                        crate::panels::live(app, tr_noop!("Ease point"), "ease.move_point", ed.with(json!({"index": i, "x": x / 100.0, "y": y / 100.0})));
-                    }
+                    ui.caption(text(Type::Label, tr!("Time")));
+                    let rx = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut x).range(0.0..=100.0).speed(0.5).max_decimals(1).suffix(" %"))).named(tr!("Point time"));
+                    ui.caption(text(Type::Label, tr!("Value")));
+                    let ry = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut y).range(-1000.0..=1000.0).speed(0.5).max_decimals(1).suffix(" %"))).named(tr!("Point value"));
+                    crate::panels::transform_fields(app, &[&rx, &ry], tr_noop!("Ease point"), |app| {
+                        app.run("ease.move_point", ed.with(json!({"index": i, "x": x / 100.0, "y": y / 100.0})));
+                    });
                     let mut smooth = p.smooth;
                     if crate::theme::checkbox(ui, &mut smooth, tr!("Smooth")).on_hover_text(tr!("Handles in line (S); off: a corner")).changed() {
                         app.run("ease.convert_point", ed.with(json!({"index": i, "smooth": smooth})));
                     }
-                    if ui.button(tr!("Delete Point")).on_hover_text(tr!("Delete or right-click; the ends stay")).clicked() {
+                    if ui.action(tr!("Delete Point")).on_hover_text(tr!("Delete or right-click; the ends stay")).clicked() {
                         app.run("ease.delete_point", ed.with(json!({"index": i})));
                         ed.selected = None;
                     }
                 });
             }
             None => {
-                ui.label(text(Type::Caption, tr!("Click the curve to add a point; drag points and handles. Keys: [ ] pick a point, arrows move it, S smooth or corner, + add, Delete remove.")));
+                ui.caption(text(Type::Caption, tr!("Click the curve to add a point; drag points and handles. Keys: [ ] pick a point, arrows move it, S smooth or corner, + add, Delete remove.")));
             }
         }
     });
-    ui.separator();
+    ui.rule();
     // ---- save, copy, paste, reset ----
     ui.horizontal_wrapped(|ui| {
         let saving_saved = matches!(ed.target, EaseTarget::Saved(_));
         if !saving_saved {
-            ui.label(text(Type::Label, tr!("Save as")));
-            ui.add(egui::TextEdit::singleline(&mut ed.save_name).desired_width(140.0).hint_text(tr!("Name"))).named(tr!("Saved ease name"));
+            ui.caption(text(Type::Label, tr!("Save as")));
+            ui.add(crate::interface::Input::new(&mut ed.save_name).desired_width(140.0).hint_text(tr!("Name")).name(tr!("Saved ease name")));
             let name = ed.save_name.trim().to_string();
             let exists = app.s.doc.eases.iter().any(|e| e.name.eq_ignore_ascii_case(&name));
             let button = if exists { tr!("Replace") } else { tr!("Save") };
-            if ui.add_enabled(!name.is_empty(), egui::Button::new(button)).on_hover_text(tr!("Keep this ease in the document, with the presets, for any tween")).clicked() {
+            if ui.add_enabled(!name.is_empty(), crate::interface::Action::new(button)).on_hover_text(tr!("Keep this ease in the document, with the presets, for any tween")).clicked() {
                 app.run("ease.save", ed.with(json!({"name": name, "replace": exists})));
             }
-            ui.separator();
+            ui.rule();
         }
-        if ui.button(tr!("Copy Ease")).clicked() {
+        if ui.action(tr!("Copy Ease")).clicked() {
             app.run("ease.copy", ed.params());
         }
-        if ui.add_enabled(app.s.ease_clipboard.is_some(), egui::Button::new(tr!("Paste Ease"))).clicked() {
+        if ui.add_enabled(app.s.ease_clipboard.is_some(), crate::interface::Action::new(tr!("Paste Ease"))).clicked() {
             app.run("ease.paste", ed.params());
             ed.selected = None;
         }
-        if ui.button(tr!("Reset")).on_hover_text(tr!("No ease: a steady speed")).clicked() {
+        if ui.action(tr!("Reset")).on_hover_text(tr!("No ease: a steady speed")).clicked() {
             app.run("ease.set", ed.with(json!({"easing": "Linear"})));
             ed.selected = None;
         }
         if let EaseTarget::Saved(n) = ed.target.clone()
-            && ui.button(tr!("Delete Saved Ease")).on_hover_text(tr!("Tweens using it keep their curves ({undo} to undo)", undo = app.undo_key())).clicked()
+            && ui.action(tr!("Delete Saved Ease")).on_hover_text(tr!("Tweens using it keep their curves ({undo} to undo)", undo = app.undo_key())).clicked()
         {
             app.run("ease.delete", json!({"name": n}));
         }
     });
     if !app.s.doc.eases.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(text(Type::Caption, tr!("Saved:")));
+            ui.caption(text(Type::Caption, tr!("Saved:")));
             for s in app.s.doc.eases.iter().map(|s| s.name.clone()).collect::<Vec<_>>() {
                 let on = ed.target == EaseTarget::Saved(s.clone());
-                if ui.selectable_label(on, &s).on_hover_text(tr!("Edit this saved ease")).clicked() && !on {
+                if ui.choice(on, &s).on_hover_text(tr!("Edit this saved ease")).clicked() && !on {
                     ed.target = EaseTarget::Saved(s);
                     ed.group = None;
                     ed.selected = None;
@@ -520,12 +540,14 @@ fn graph(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
     let w = ui.available_width().max(320.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, GRAPH_H), Sense::click_and_drag());
     ed.graph = Some(resp.id);
+    if resp.clicked() || resp.drag_started() {
+        resp.request_focus();
+    }
     // While the graph has focus the arrows move the picked point, not focus.
     if resp.has_focus() {
         let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
     }
-    a11y::surface(ui, &resp, &tr!("Ease curve, {count} points. [ and ] pick a point, the arrows move it, S makes it smooth or a corner, + adds one, Delete removes it", count = pts.len()));
     let (lo, hi) = match ed.drag {
         Some(Drag::Point { lo, hi, .. } | Drag::Handle { lo, hi, .. }) => (lo, hi),
         None => value_range(&curve, ease),
@@ -657,7 +679,18 @@ fn graph(app: &mut App, ed: &mut EaseEditor, ui: &mut egui::Ui, ease: &Easing) {
         app.run("ease.delete_point", ed.with(json!({"index": i})));
         ed.selected = None;
     }
-    resp.on_hover_text_at_pointer(tr!("Click the curve to add a point. Drag a point or handle; double-click a point for smooth or corner, right-click to delete it."));
+    // The surface draws its focus ring inside the plot, above its opaque fill.
+    a11y::surface(
+        ui,
+        &resp,
+        &tr!(
+            "Ease curve, {count} points. [ and ] pick a point, the arrows move it, S makes it smooth or a corner, + adds one, Delete removes it",
+            count = pts.len()
+        ),
+    );
+    resp.on_hover_text_at_pointer(tr!(
+        "Click the curve to add a point. Drag a point or handle; double-click a point for smooth or corner, right-click to delete it."
+    ));
 }
 
 /// The graph's keys, while it has the keyboard (taken before the app's shortcuts, so Delete
@@ -749,6 +782,40 @@ mod tests {
     }
 
     #[test]
+    fn selecting_an_ease_point_gives_the_graph_the_next_arrow() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.open_panel(Some("ease"));
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let ed = app.ease.as_ref().unwrap();
+        let id = ed.graph.unwrap();
+        let rect = ctx.read_response(id).unwrap().rect;
+        let ease = ease_now(&app, ed).unwrap();
+        let curve = ease.to_custom();
+        let (lo, hi) = value_range(&curve, &ease);
+        let view = View { inner: Rect::from_min_max(rect.min + vec2(PAD_X, PAD_Y), rect.max - vec2(PAD_Y, PAD_Y)), lo, hi };
+        let index = 2;
+        assert_ne!(ed.selected, Some(index));
+        let point = curve.points()[index].at;
+        let pos = view.at(point.x, point.y);
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut app,
+                vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }],
+            );
+        }
+        assert_eq!(app.ease.as_ref().unwrap().selected, Some(index));
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        frame(&ctx, &mut app, vec![key(Key::ArrowUp)]);
+        let moved = ease_now(&app, app.ease.as_ref().unwrap()).unwrap().to_custom().points()[index].at;
+        assert!(moved.y > point.y && moved.x == point.x);
+    }
+
+    #[test]
     fn the_window_draws_and_the_graph_edits_from_the_keyboard() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx);
@@ -811,5 +878,133 @@ mod tests {
         app.run("layer.new", json!({}));
         open_here(&mut app);
         assert!(app.ease.is_none());
+    }
+
+    /// Every selectable ease in the easing picker—built-in rows, curve thumbnails, and saved
+    /// eases—exposes `Role::ListBoxOption` with `selected` state (and no toggled button state),
+    /// while the "Edit Ease…" command stays a menu item.
+    #[test]
+    fn ease_picker_exposes_curve_thumbnails_as_listbox_options_with_selected_state() {
+        use egui::accesskit::{Action as A, ActionRequest, Role as AkRole, TreeId};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app(&ctx);
+        app.run("ease.save", json!({"name": "My Bounce", "easing": {"classic": 40}}));
+        let current = Easing::preset(EaseFamily::Quad, EaseDir::In);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 700.0));
+        let pass = |app: &App, events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let _ = picker(app, ui, "a11y_ease_picker", &current, 170.0, "Easing");
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes = pass(&app, vec![]);
+        }
+        let (combo_id, _) = nodes.iter().find(|(_, n)| n.role() == AkRole::ComboBox && n.label() == Some("Easing")).expect("Easing ComboBox");
+        let click = egui::Event::AccessKitActionRequest(ActionRequest { action: A::Click, target_tree: TreeId::ROOT, target_node: *combo_id, data: None });
+        let _ = pass(&app, vec![click]);
+        for _ in 0..3 {
+            nodes = pass(&app, vec![]);
+        }
+        let find = |label: &str| {
+            nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(label)).cloned().unwrap_or_else(|| panic!("missing {label:?}"))
+        };
+        for (label, selected) in [("No Ease", false), ("Quad In", true), ("Quad Out", false), ("My Bounce", false)] {
+            let node = find(label);
+            assert_eq!(node.role(), AkRole::ListBoxOption, "{label} should be ListBoxOption");
+            assert_eq!(node.is_selected(), Some(selected), "{label} selected state");
+            assert_eq!(node.toggled(), None, "{label} must not expose toggled state");
+        }
+        let edit = find("Edit Ease…");
+        assert_eq!(edit.role(), AkRole::MenuItem, "Edit Ease… command is a menu item");
+        assert_eq!(edit.is_selected(), None);
+        assert_eq!(edit.toggled(), None);
+    }
+
+    /// Scrubbing Classic ease strength or Point time in Custom Ease and pressing Escape restores
+    /// the original ease, keeps the Custom Ease window open, and leaves zero undo steps.
+    #[test]
+    fn escape_on_point_time_field_reverts_preset_ease_without_undo_step() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app(&ctx);
+        let classic = Easing::Classic(40.0);
+        app.run("timeline.set_easing", json!({"easing": {"classic": 40.0}}));
+        open_here(&mut app);
+        let current_ease = |app: &App| app.ease.as_ref().and_then(|ed| ease_now(app, ed));
+        assert_eq!(current_ease(&app), Some(classic.clone()));
+
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 640.0));
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                show(app, ui.ctx());
+            });
+            out.textures_delta.clear();
+            app.finish_live_gesture(&ctx);
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes = draw(&mut app, vec![]);
+        }
+        let field_center = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str| {
+            let b = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("missing {label:?}"));
+            pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let esc = || {
+            vec![
+                egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                egui::Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ]
+        };
+
+        // 1. Classic ease strength: scrub + Escape restores Classic(40.0) with 0 undo steps.
+        let strength_pt = field_center(&nodes, "Classic ease strength");
+        let undo0 = app.s.history().undo_len();
+        draw(&mut app, vec![egui::Event::PointerMoved(strength_pt), press(strength_pt, true)]);
+        draw(&mut app, vec![egui::Event::PointerMoved(strength_pt + vec2(30.0, 0.0))]);
+        draw(&mut app, vec![egui::Event::PointerMoved(strength_pt + vec2(60.0, 0.0))]);
+        assert_ne!(current_ease(&app), Some(classic.clone()), "dragging Classic ease strength edited ease live");
+        assert!(app.s.in_gesture(), "drag opened a live gesture");
+        draw(&mut app, esc());
+        draw(&mut app, vec![press(strength_pt + vec2(60.0, 0.0), false)]);
+        draw(&mut app, vec![]);
+        assert_eq!(current_ease(&app), Some(classic), "Escape restored Classic(40.0)");
+        assert!(app.ease.is_some(), "Escape from Classic ease strength kept Custom Ease open");
+        assert!(!app.s.in_gesture(), "Escape ended live gesture");
+        assert_eq!(app.s.history().undo_len(), undo0, "Escape left zero undo steps");
+
+        // 2. Point time on an interior point: scrub + Escape restores prior curve with 0 undo steps.
+        let params = app.ease.as_ref().unwrap().with(json!({"t": 0.5}));
+        let added = app.run("ease.add_point", params).expect("add interior point");
+        let idx = added["index"].as_u64().expect("point index") as usize;
+        app.ease.as_mut().unwrap().selected = Some(idx);
+        let before_custom = current_ease(&app).expect("custom ease");
+        for _ in 0..3 {
+            nodes = draw(&mut app, vec![]);
+        }
+        let time_pt = field_center(&nodes, "Point time");
+        let undo1 = app.s.history().undo_len();
+        draw(&mut app, vec![egui::Event::PointerMoved(time_pt), press(time_pt, true)]);
+        draw(&mut app, vec![egui::Event::PointerMoved(time_pt + vec2(30.0, 0.0))]);
+        draw(&mut app, vec![egui::Event::PointerMoved(time_pt + vec2(60.0, 0.0))]);
+        assert_ne!(current_ease(&app), Some(before_custom.clone()), "dragging Point time moved the point live");
+        draw(&mut app, esc());
+        draw(&mut app, vec![press(time_pt + vec2(60.0, 0.0), false)]);
+        draw(&mut app, vec![]);
+        assert_eq!(current_ease(&app), Some(before_custom), "Escape restored the point time");
+        assert!(app.ease.is_some(), "Escape from Point time kept Custom Ease open");
+        assert!(!app.s.in_gesture(), "Escape ended live gesture");
+        assert_eq!(app.s.history().undo_len(), undo1, "Escape left zero undo steps");
     }
 }
